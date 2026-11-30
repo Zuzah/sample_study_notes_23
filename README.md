@@ -1,6 +1,25 @@
 # sample_study_notes_23
 KYC/Help
 
+# EMAIL design
+
+```env
+# --- Email notifications (SMTP) - net new 2026-11-29, see docs/decisions.md ---
+# All TBD - real corporate SMTP relay details not yet confirmed.
+# SMTP_HOST=smtp.example.bns
+# SMTP_PORT=587
+# SMTP_USE_TLS=true
+# SMTP_USERNAME=TBD
+# SMTP_PASSWORD=TBD
+# EMAIL_FROM_ADDRESS=fenergo-reporting@bns.com
+# EMAIL_RETRY_COUNT=3
+# EMAIL_SEND_TIMEOUT_SECONDS=30
+
+# "AllDownstream" email connection (net new 2026-11-29) - registered, not yet wired
+# to any report. One address or many both go in the same comma-separated var.
+# EMAIL_ALLDOWNSTREAM_RECIPIENTS=ops-team@bns.com,data-team@bns.com
+```
+
 # Prompt: TMX service scoping interview
 
 Paste everything below into your AI chat of choice to scope the new "TMX service" for
