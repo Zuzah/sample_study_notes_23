@@ -20,6 +20,2445 @@ KYC/Help
 # EMAIL_ALLDOWNSTREAM_RECIPIENTS=ops-team@bns.com,data-team@bns.com
 ```
 
+requirements.txt:
+
+```txt
+httpx==0.27.0
+pandas==2.2.1
+pydantic-settings==2.2.1
+loguru==0.7.2
+sqlalchemy>=2.0
+alembic>=1.13
+tenacity>=8.2
+paramiko>=3.4
+typer>=0.12
+psycopg2-binary>=2.9
+pyodbc>=5.1
+jinja2>=3.1
+
+```
+
+app/cli.py:
+
+```python
+import asyncio
+from pathlib import Path
+from typing import Optional
+
+import typer
+from sqlalchemy.exc import SQLAlchemyError
+
+from app.services.reporting_orchestrator import (
+    ReportingOrchestrator,
+    UtilityOperationResult,
+)
+
+app = typer.Typer(help="Fenergo downstream reporting integration CLI")
+
+
+def _format_cli_error(exc: Exception) -> str:
+    """Hide raw driver/table-level detail (e.g. "(sqlite3.OperationalError) no
+    such table: ...") behind one generic message - every backend's DBAPI
+    errors surface through SQLAlchemyError. Non-DB exceptions pass through
+    unchanged."""
+    if isinstance(exc, SQLAlchemyError):
+        return (
+            "Database is unavailable or not yet provisioned for this "
+            "environment - contact the platform team."
+        )
+    return str(exc)
+
+
+def _print_utility_result(result: UtilityOperationResult) -> None:
+    """Shared print for transform-report/create-marker/deliver - the tracked
+    (execution_id given) vs. untracked split is the whole point of the
+    --execution-id flag, so make it visible in the CLI output too."""
+    if result.execution_id:
+        typer.secho(
+            f"COMPLETED - execution_id={result.execution_id} "
+            f"output={result.output_path}",
+            fg=typer.colors.GREEN,
+        )
+    else:
+        typer.secho(
+            f"COMPLETED (untracked, no --execution-id given) - "
+            f"output={result.output_path}",
+            fg=typer.colors.GREEN,
+        )
+
+
+@app.callback()
+def main():
+    """Fenergo downstream reporting integration CLI.
+
+    Kept as an explicit no-op callback (rather than a single bare command) so
+    Typer keeps subcommand routing even as more commands are added -
+    docs/roadmap.md Days 21-23: run-report (Flow 1), transform-report (Flow 2),
+    create-marker (Flow 3), plus submit/poll/download/transform/deliver - the
+    same Flow 1 sequence broken into independently-callable, resumable stages
+    (each takes/hands off a small execution_id/presigned_url, not full file
+    paths) for Airflow (or manual) composability. See README.md "Running things".
+    """
+
+
+_SFTP_HELP = (
+    "Deliver via the configured SFTP landing zone. Defaults to on. Use "
+    "--no-sftp with no --output-path to skip delivery entirely (the run "
+    "stays at its last real status, nothing is delivered anywhere)."
+)
+_OUTPUT_PATH_HELP = (
+    "Copy the output (and marker, if generated) to this local directory "
+    "instead of SFTP. Mutually exclusive with --sftp."
+)
+_TRACK_HELP = (
+    "Persist execution/file_processing rows to the database (default). "
+    "--no-track runs the same real pipeline with no DB writes at all - for "
+    "Airflow smoke-testing only. Never enable retries with --no-track."
+)
+_EMAIL_HELP = (
+    "Send a success/failure notification email per the report's EMAIL_CONNECTION "
+    "config. Defaults to the report's own setting, independent of --track; "
+    "--no-email suppresses it for this run only, even if configured."
+)
+
+
+@app.command("run-report")
+def run_report(
+    report_name: str = typer.Argument(
+        ..., help="Registered report name, e.g. ChinaGTTReport"
+    ),
+    generate_marker: Optional[bool] = typer.Option(
+        None,
+        "--generate-marker/--no-generate-marker",
+        help="Override the report's default marker-generation behavior for this run.",
+    ),
+    sftp: Optional[bool] = typer.Option(None, "--sftp/--no-sftp", help=_SFTP_HELP),
+    output_path: Optional[Path] = typer.Option(
+        None, "--output-path", help=_OUTPUT_PATH_HELP
+    ),
+    track: bool = typer.Option(True, "--track/--no-track", help=_TRACK_HELP),
+    email: Optional[bool] = typer.Option(None, "--email/--no-email", help=_EMAIL_HELP),
+):
+    """Run Flow 1 end-to-end: submit -> poll -> download -> transform -> deliver."""
+    orchestrator = ReportingOrchestrator()
+    try:
+        execution = asyncio.run(
+            orchestrator.run_report(
+                report_name,
+                generate_marker=generate_marker,
+                sftp=sftp,
+                local_destination=output_path,
+                track=track,
+                send_email=email,
+            )
+        )
+    except Exception as exc:
+        typer.secho(f"FAILED: {_format_cli_error(exc)}", fg=typer.colors.RED)
+        raise typer.Exit(code=1)
+
+    if track:
+        typer.secho(
+            f"{execution.status} - execution_id={execution.execution_id} "
+            f"output={execution.output_file_path}",
+            fg=typer.colors.GREEN,
+        )
+    else:
+        typer.secho(
+            f"{execution.status} (untracked) - output={execution.output_file_path}",
+            fg=typer.colors.GREEN,
+        )
+
+
+@app.command("transform-report")
+def transform_report(
+    report_name: str = typer.Argument(
+        ..., help="Registered report name, e.g. ChinaGTTReport"
+    ),
+    input_csv_path: Path = typer.Argument(
+        ..., help="Existing CSV file to transform - no Fenergo submission/polling"
+    ),
+    generate_marker: Optional[bool] = typer.Option(
+        None,
+        "--generate-marker/--no-generate-marker",
+        help="Override the report's default marker-generation behavior for this run.",
+    ),
+    execution_id: Optional[str] = typer.Option(
+        None,
+        "--execution-id",
+        help=(
+            "Existing execution_id (a prior run-report/submit for this same "
+            "report) to attach real file_processing tracking to. Omit to run "
+            "untracked (no DB row written)."
+        ),
+    ),
+    sftp: Optional[bool] = typer.Option(None, "--sftp/--no-sftp", help=_SFTP_HELP),
+    output_path: Optional[Path] = typer.Option(
+        None, "--output-path", help=_OUTPUT_PATH_HELP
+    ),
+):
+    """Run Flow 2: transform an existing CSV against report_name's template,
+    then deliver - no submit/poll/download."""
+    orchestrator = ReportingOrchestrator()
+    try:
+        result = asyncio.run(
+            orchestrator.transform_existing_csv(
+                report_name,
+                input_csv_path,
+                generate_marker=generate_marker,
+                execution_id=execution_id,
+                sftp=sftp,
+                local_destination=output_path,
+            )
+        )
+    except Exception as exc:
+        typer.secho(f"FAILED: {_format_cli_error(exc)}", fg=typer.colors.RED)
+        raise typer.Exit(code=1)
+
+    _print_utility_result(result)
+
+
+@app.command("create-marker")
+def create_marker(
+    file_path: Path = typer.Argument(
+        ..., help="Existing file to checksum and deliver - no report involved"
+    ),
+    execution_id: Optional[str] = typer.Option(
+        None,
+        "--execution-id",
+        help=(
+            "Existing execution_id to attach real file_processing tracking to. "
+            "Omit to run untracked (no DB row written)."
+        ),
+    ),
+    sftp: Optional[bool] = typer.Option(None, "--sftp/--no-sftp", help=_SFTP_HELP),
+    output_path: Optional[Path] = typer.Option(
+        None, "--output-path", help=_OUTPUT_PATH_HELP
+    ),
+):
+    """Run Flow 3: generate a .mrk SHA256 checksum for an arbitrary file and
+    deliver it - no report, no template."""
+    orchestrator = ReportingOrchestrator()
+    try:
+        result = orchestrator.generate_marker_for_file(
+            file_path,
+            execution_id=execution_id,
+            sftp=sftp,
+            local_destination=output_path,
+        )
+    except Exception as exc:
+        typer.secho(f"FAILED: {_format_cli_error(exc)}", fg=typer.colors.RED)
+        raise typer.Exit(code=1)
+
+    _print_utility_result(result)
+
+
+@app.command("submit")
+def submit(
+    report_name: str = typer.Argument(
+        ..., help="Registered report name, e.g. ChinaGTTReport"
+    ),
+):
+    """Stage 1/4: submit report_name to Fenergo. Prints execution_id - pass it to
+    `poll` next. Does not poll/download/transform/deliver."""
+    orchestrator = ReportingOrchestrator()
+    try:
+        execution = asyncio.run(orchestrator.submit_report(report_name))
+    except Exception as exc:
+        typer.secho(f"FAILED: {_format_cli_error(exc)}", fg=typer.colors.RED)
+        raise typer.Exit(code=1)
+
+    typer.secho(
+        f"COMPLETED - execution_id={execution.execution_id} "
+        f"fenergo_report_id={execution.fenergo_report_id}",
+        fg=typer.colors.GREEN,
+    )
+
+
+@app.command("poll")
+def poll(
+    execution_id: str = typer.Argument(..., help="execution_id printed by `submit`"),
+    once: bool = typer.Option(
+        False,
+        "--once",
+        help=(
+            "Single status check, no internal wait-loop - exits non-zero "
+            "(PENDING, not FAILED) if not yet Completed, so a plain Airflow "
+            "BashOperator(retries=N, retry_delay=...) can drive this as a "
+            "sensor instead of blocking a worker for the full poll timeout."
+        ),
+    ),
+):
+    """Stage 2/4: poll Fenergo for an execution `submit` already created. Prints
+    presigned_url - not persisted, pass it to `download` next."""
+    orchestrator = ReportingOrchestrator()
+    try:
+        poll_result = asyncio.run(orchestrator.poll_execution(execution_id, once=once))
+    except Exception as exc:
+        typer.secho(f"FAILED: {_format_cli_error(exc)}", fg=typer.colors.RED)
+        raise typer.Exit(code=1)
+
+    if once and poll_result.status != "Completed":
+        typer.secho(
+            f"PENDING - execution_id={execution_id} status={poll_result.status}",
+            fg=typer.colors.YELLOW,
+        )
+        raise typer.Exit(code=1)
+
+    typer.secho(
+        f"COMPLETED - execution_id={execution_id} "
+        f"presigned_url={poll_result.presigned_url}",
+        fg=typer.colors.GREEN,
+    )
+
+
+@app.command("download")
+def download(
+    execution_id: str = typer.Argument(..., help="execution_id printed by `submit`"),
+    presigned_url: str = typer.Argument(..., help="presigned_url printed by `poll`"),
+):
+    """Stage 3/4: download the CSV `poll` made ready. Prints downloaded_file_path -
+    pass execution_id to `transform` next (no need to pass the path itself)."""
+    orchestrator = ReportingOrchestrator()
+    try:
+        execution = asyncio.run(
+            orchestrator.download_execution(execution_id, presigned_url)
+        )
+    except Exception as exc:
+        typer.secho(f"FAILED: {_format_cli_error(exc)}", fg=typer.colors.RED)
+        raise typer.Exit(code=1)
+
+    typer.secho(
+        f"COMPLETED - execution_id={execution.execution_id} "
+        f"downloaded_file_path={execution.downloaded_file_path}",
+        fg=typer.colors.GREEN,
+    )
+
+
+@app.command("transform")
+def transform(
+    execution_id: str = typer.Argument(..., help="execution_id printed by `submit`"),
+):
+    """Stage 4/4: transform the CSV `download` produced, against the execution's
+    report's template. Prints output - pass it to `create-marker`/`deliver` next."""
+    orchestrator = ReportingOrchestrator()
+    try:
+        execution = asyncio.run(orchestrator.transform_execution(execution_id))
+    except Exception as exc:
+        typer.secho(f"FAILED: {_format_cli_error(exc)}", fg=typer.colors.RED)
+        raise typer.Exit(code=1)
+
+    typer.secho(
+        f"COMPLETED - execution_id={execution.execution_id} "
+        f"output={execution.output_file_path}",
+        fg=typer.colors.GREEN,
+    )
+
+
+@app.command("deliver")
+def deliver(
+    file_path: Path = typer.Argument(..., help="Existing local file to deliver"),
+    target: str = typer.Option(
+        "success",
+        "--target",
+        help="Which configured landing zone to deliver to.",
+        case_sensitive=False,
+    ),
+    remote_filename: Optional[str] = typer.Option(
+        None, "--remote-filename", help="Override the remote filename."
+    ),
+    execution_id: Optional[str] = typer.Option(
+        None,
+        "--execution-id",
+        help=(
+            "Existing execution_id to attach real file_processing tracking to. "
+            "Omit to run untracked (no DB row written)."
+        ),
+    ),
+):
+    """Deliver an arbitrary local file over SFTP - no report, template, or prior
+    stage involved. The production equivalent of poc/diagnostic_deliver.py."""
+    orchestrator = ReportingOrchestrator()
+    try:
+        result = orchestrator.deliver_file(
+            file_path,
+            target=target,
+            remote_filename=remote_filename,
+            execution_id=execution_id,
+        )
+    except Exception as exc:
+        typer.secho(f"FAILED: {_format_cli_error(exc)}", fg=typer.colors.RED)
+        raise typer.Exit(code=1)
+
+    _print_utility_result(result)
+
+
+if __name__ == "__main__":
+    app()
+
+```
+
+app/core/config.py:
+
+```python
+import os
+from typing import Optional
+from pathlib import Path
+from urllib.parse import quote_plus
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class Settings(BaseSettings):
+    # --- Lifecycle Environment Mapping ---
+    # Expects "DEV", "STAGE", or "PROD". Defaults safely to PROD if missing.
+    ENV: str = "PROD"
+
+    # --- App Environment Routing Mappings ---
+    DATABASE_URL: str = "sqlite:///.reporting_platform.db"
+
+    # --- Bank Enterprise Authentication Mapping (No Defaults - Safely Injected) ---
+    FENERGO_BASE_URL: str
+    FENERGO_TENANT_ID: str
+    FENERGO_CLIENT_ID: str
+    FENERGO_CLIENT_SECRET: str
+    FENERGO_TOKEN_URL: str
+    FENERGO_SCOPE: str
+
+    # --- Legacy Fallback Configuration Parameters ---
+    DEFAULT_DELIMITER: str = ","
+    DEFAULT_DATE_FORMAT: str = "M/d/yyyy h:mm:ss tt"
+
+    # --- Cross-Platform Path Tracking Helpers ---
+    BASE_DIR: Path = Path(__file__).resolve().parent.parent.parent
+
+    # --- Network / Overrides ---
+    HTTPX_VERIFY_SSL: bool = True
+    CORPORATE_HTTP_PROXY: Optional[str] = None
+
+    # --- Polling cadence (report-status polling loop) ---
+    # Deliberately separate from FENERGO_RETRY_COUNT/FENERGO_REQUEST_TIMEOUT_SECONDS below —
+    # HTTP-call resilience and polling cadence are two different concerns (CLAUDE.md hard
+    # rule #4). Exponential backoff starting at POLLING_INTERVAL_SECONDS, doubling each
+    # attempt, capped at 8x the base (e.g. 5/10/20/40s for the 5.0 default).
+    POLLING_INTERVAL_SECONDS: float = 5.0
+    POLLING_MAX_ATTEMPTS: int = 30
+    POLLING_TIMEOUT_MINUTES: float = 5.0
+
+    # --- Fenergo HTTP call resilience (retry wrapper, not polling cadence) ---
+    FENERGO_RETRY_COUNT: int = 3
+    FENERGO_REQUEST_TIMEOUT_SECONDS: float = 30.0
+
+    # --- Download service (presigned-URL blob download resilience) ---
+    # Deliberately separate from FENERGO_RETRY_COUNT/FENERGO_REQUEST_TIMEOUT_SECONDS above —
+    # these calls go to a presigned blob storage URL, not the Fenergo API, so they get their
+    # own resilience config rather than borrowing fenergo_service's (CLAUDE.md hard rule #4).
+    DOWNLOAD_FOLDER: str = "downloads"
+    DOWNLOAD_RETRY_COUNT: int = 3
+    DOWNLOAD_REQUEST_TIMEOUT_SECONDS: float = 30.0
+
+    # --- Per-report-type output paths (docs/decisions.md 2026-08-24) ---
+    # Unset locally (dev): transformed output goes to DOWNLOAD_FOLDER/<archive_path>/,
+    # no Archive/Failed split. Set in K8s (the real PVC mount root, e.g. "/app/Audit"):
+    # output goes to AUDIT_ROOT/Archive/<archive_path>/ on success, or
+    # AUDIT_ROOT/Failed/<archive_path>/ if a file was produced but delivery failed. See
+    # reporting_orchestrator.py's _resolve_output_directory().
+    AUDIT_ROOT: Optional[str] = None
+
+    # --- SFTP delivery (paramiko) ---
+    # Host/auth per docs/TDD.md AD-009 and the team lead's sample script (host confirmed,
+    # key-based auth implied). All Optional/no-default deliberately — the team lead hasn't
+    # finalized the real remote landing-zone paths yet (see docs/decisions.md 2026-07-23
+    # entry), and requiring these at import time would break every command for everyone
+    # until they're set, not just SFTP delivery. DeliveryService validates them itself at
+    # the point of use and raises a clear DeliveryConfigError instead.
+    SFTP_HOST: Optional[str] = None
+    SFTP_PORT: int = 22
+    SFTP_USERNAME: Optional[str] = None
+    SFTP_PRIVATE_KEY_PATH: Optional[str] = None
+    SFTP_KNOWN_HOSTS_PATH: str = "known_hosts"
+    # Two distinct landing zones, not one — successful deliveries and failed-pipeline
+    # outputs go to different enterprise SFTP folders for easy downstream pickup vs
+    # triage. Exact paths TBD from the team lead; DeliveryService.deliver() takes the
+    # target directory as a parameter so callers (the future orchestrator) choose which.
+    SFTP_SUCCESS_DIRECTORY: Optional[str] = None
+    SFTP_ERROR_DIRECTORY: Optional[str] = None
+    SFTP_RETRY_COUNT: int = 3
+    SFTP_CONNECT_TIMEOUT_SECONDS: float = 30.0
+
+    # --- SQL Server, separate fields (see resolved_database_url below) ---
+    DB_SERVER: Optional[str] = None
+    DB_NAME: Optional[str] = None
+    DB_USER: Optional[str] = None
+    DB_PASSWORD: Optional[str] = None
+
+    # --- Submit idempotency guard ---
+    SUBMIT_RETRY_STALE_AFTER_MINUTES: float = 120.0
+
+    # --- Email notifications (SMTP) ---
+    # All Optional/no-default, same reasoning as SFTP_HOST above - the real SMTP
+    # relay isn't finalized yet. NotificationService validates these itself at
+    # the point of use and raises NotificationConfigError instead.
+    SMTP_HOST: Optional[str] = None
+    SMTP_PORT: int = 587
+    SMTP_USE_TLS: bool = True
+    SMTP_USERNAME: Optional[str] = None
+    SMTP_PASSWORD: Optional[str] = None
+    EMAIL_FROM_ADDRESS: Optional[str] = None
+    # Own retry/timeout pair, not shared with SFTP/download/Fenergo's (CLAUDE.md
+    # hard rule #4).
+    EMAIL_RETRY_COUNT: int = 3
+    EMAIL_SEND_TIMEOUT_SECONDS: float = 30.0
+
+    @property
+    def is_dev(self) -> bool:
+        return self.ENV.upper() == "DEV"
+
+    @property
+    def template_path(self) -> Path:
+        # return self.BASE_DIR / "config" / "ExtractTemplates"
+        return self.BASE_DIR / "assets" / "templates"
+
+    @property
+    def sql_query_path(self) -> Path:
+        # return self.BASE_DIR / "config" / "SQLQueries"
+        return self.BASE_DIR / "assets" / "queries"
+
+    @property
+    def download_path(self) -> Path:
+        return self.BASE_DIR / self.DOWNLOAD_FOLDER
+
+    @property
+    def known_hosts_path(self) -> Path:
+        return self.BASE_DIR / self.SFTP_KNOWN_HOSTS_PATH
+
+    @property
+    def email_template_path(self) -> Path:
+        return self.BASE_DIR / "assets" / "email_templates"
+
+    @property
+    def resolved_database_url(self) -> str:
+        """DATABASE_URL, unless DB_SERVER is set - then builds a mssql+pyodbc URL from
+        DB_SERVER/DB_NAME/DB_USER/DB_PASSWORD instead."""
+        if not self.DB_SERVER:
+            if not self.is_dev:
+                raise ValueError(
+                    "Database target is not configured for this environment - set "
+                    "DB_SERVER, DB_NAME, DB_USER, and DB_PASSWORD before running "
+                    "outside local development."
+                )
+            return self.DATABASE_URL
+        missing = [
+            name
+            for name, value in (
+                ("DB_NAME", self.DB_NAME),
+                ("DB_USER", self.DB_USER),
+                ("DB_PASSWORD", self.DB_PASSWORD),
+            )
+            if not value
+        ]
+        if missing:
+            raise ValueError(
+                f"DB_SERVER is set but {', '.join(missing)} missing - all four DB_* "
+                "fields are required together"
+            )
+        raw = (
+            "DRIVER={ODBC Driver 18 for SQL Server};"
+            f"SERVER={self.DB_SERVER};DATABASE={self.DB_NAME};"
+            f"UID={self.DB_USER};PWD={self.DB_PASSWORD};TrustServerCertificate=yes;"
+        )
+        return f"mssql+pyodbc:///?odbc_connect={quote_plus(raw)}"
+
+    model_config = SettingsConfigDict(
+        env_file=os.path.join(Path(__file__).resolve().parent.parent.parent, ".env"),
+        env_file_encoding="utf-8",
+        extra="ignore",
+    )
+
+
+settings = Settings()
+
+```
+
+new app/services/email_connection_service.py:
+
+```python
+import os
+
+from app.services.notification_service import (
+    EmailConnectionSettings,
+    NotificationConfigError,
+)
+from email_connections import all_downstream
+
+
+class EmailConnectionService:
+    """Owns the connection-name -> recipient-list registry, mirroring
+    SFTPConnectionService: connection NAMES are a small registry of files under
+    email_connections/ (structural, safe to commit) - the actual addresses are
+    resolved from real environment variables at the point of use.
+
+    Env var naming convention, mirroring SFTP's: EMAIL_<NAME_UPPER>_RECIPIENTS,
+    a comma-separated string - one address or many both go through the same
+    parsing, stripped of surrounding whitespace."""
+
+    _registry: set[str] = {module.CONNECTION_NAME for module in (all_downstream,)}
+
+    @classmethod
+    def get(cls, connection_name: str) -> EmailConnectionSettings:
+        if connection_name not in cls._registry:
+            raise KeyError(f"No email connection registered for '{connection_name}'")
+
+        env_var = f"EMAIL_{connection_name.upper()}_RECIPIENTS"
+        raw = os.environ.get(env_var)
+        recipients = [addr.strip() for addr in (raw or "").split(",") if addr.strip()]
+        if not recipients:
+            raise NotificationConfigError(
+                f"{env_var} must be set to use email connection '{connection_name}'"
+            )
+
+        return EmailConnectionSettings(
+            connection_name=connection_name, recipients=recipients
+        )
+
+```
+
+new email_connections/__init__.py:
+
+```python
+```
+
+email_connections/all_downstream.py:
+
+```python
+CONNECTION_NAME = "AllDownstream"
+```
+
+new app/services/notification_service.py:
+
+```python
+import smtplib
+from dataclasses import dataclass
+from email.message import EmailMessage
+from typing import Callable, Optional, Protocol
+
+from jinja2 import Environment, FileSystemLoader, select_autoescape
+from tenacity import Retrying, retry_if_exception, stop_after_attempt, wait_exponential
+
+from app.core.config import settings
+from app.core.logging import log
+
+
+class NotificationConfigError(Exception):
+    """Raised when required email settings (SMTP host/from-address/recipients)
+    are missing - a configuration problem, not a transient send failure."""
+
+
+class NotificationError(Exception):
+    """Raised when an SMTP send fails after exhausting retries, or hits a
+    non-retryable error (e.g. bad credentials)."""
+
+
+@dataclass
+class EmailConnectionSettings:
+    connection_name: str
+    recipients: list[str]
+
+
+@dataclass
+class NotificationContext:
+    report_name: str
+    status: str
+    execution_id: str
+    output_file_path: Optional[str] = None
+    failure_stage: Optional[str] = None
+    error_message: Optional[str] = None
+
+
+class SMTPClientLike(Protocol):
+    def starttls(self) -> object: ...
+    def login(self, username: str, password: str) -> object: ...
+    def sendmail(self, from_addr: str, to_addrs: list[str], msg: str) -> object: ...
+    def quit(self) -> object: ...
+
+
+def _is_retryable_smtp_error(exc: BaseException) -> bool:
+    if isinstance(exc, smtplib.SMTPAuthenticationError):
+        return False
+    return isinstance(exc, (smtplib.SMTPException, OSError))
+
+
+class NotificationService:
+    """Sends a report-run notification email over SMTP (stdlib smtplib), with a
+    Jinja2-rendered body. Does NOT decide whether to send - see
+    reporting_orchestrator.py's _send_report_notification() for that."""
+
+    def __init__(
+        self, smtp_client_factory: Optional[Callable[[], SMTPClientLike]] = None
+    ):
+        self._test_client_factory = smtp_client_factory
+
+    def _require_setting(self, name: str) -> str:
+        value = getattr(settings, name)
+        if not value:
+            raise NotificationConfigError(
+                f"{name} must be set to send email notifications"
+            )
+        return value
+
+    def send(
+        self,
+        context: NotificationContext,
+        recipients: list[str],
+        template_filename: Optional[str] = None,
+    ) -> None:
+        """recipients: already resolved (see email_connection_service.py) -
+        this service doesn't know about named connections, same split as
+        DeliveryService.deliver()'s pre-resolved `connection` argument."""
+        from_address = self._require_setting("EMAIL_FROM_ADDRESS")
+        self._require_setting("SMTP_HOST")
+
+        body_html = self._render_body(context, template_filename)
+        message = self._build_message(context, from_address, recipients, body_html)
+        self._send_via_smtp(message, recipients)
+        log.info(f"Notification sent for {context.report_name} to {recipients}")
+
+    def _render_body(
+        self, context: NotificationContext, template_filename: Optional[str]
+    ) -> str:
+        env = Environment(
+            loader=FileSystemLoader(str(settings.email_template_path)),
+            autoescape=select_autoescape(["html"]),
+        )
+        template = env.get_template(template_filename or "default.html.j2")
+        return template.render(
+            report_name=context.report_name,
+            status=context.status,
+            execution_id=context.execution_id,
+            output_file_path=context.output_file_path,
+            failure_stage=context.failure_stage,
+            error_message=context.error_message,
+        )
+
+    @staticmethod
+    def _build_message(
+        context: NotificationContext,
+        from_address: str,
+        recipients: list[str],
+        body_html: str,
+    ) -> EmailMessage:
+        message = EmailMessage()
+        message["Subject"] = f"[{context.status}] {context.report_name} report run"
+        message["From"] = from_address
+        message["To"] = ", ".join(recipients)
+        message.set_content(body_html, subtype="html")
+        return message
+
+    def _send_via_smtp(self, message: EmailMessage, recipients: list[str]) -> None:
+        try:
+            for attempt in Retrying(
+                retry=retry_if_exception(_is_retryable_smtp_error),
+                stop=stop_after_attempt(settings.EMAIL_RETRY_COUNT),
+                wait=wait_exponential(multiplier=1, min=1, max=10),
+                reraise=True,
+            ):
+                with attempt:
+                    self._attempt_send(message, recipients)
+        except smtplib.SMTPAuthenticationError as exc:
+            raise NotificationError(f"SMTP authentication failed: {exc}") from exc
+        except (smtplib.SMTPException, OSError) as exc:
+            raise NotificationError(
+                f"Email send failed after {settings.EMAIL_RETRY_COUNT} attempt(s): {exc}"
+            ) from exc
+
+    def _attempt_send(self, message: EmailMessage, recipients: list[str]) -> None:
+        if self._test_client_factory is not None:
+            client = self._test_client_factory()
+        else:
+            client = smtplib.SMTP(
+                settings.SMTP_HOST,
+                settings.SMTP_PORT,
+                timeout=settings.EMAIL_SEND_TIMEOUT_SECONDS,
+            )
+        try:
+            if settings.SMTP_USE_TLS:
+                client.starttls()
+            if settings.SMTP_USERNAME:
+                client.login(settings.SMTP_USERNAME, settings.SMTP_PASSWORD)
+            client.sendmail(message["From"], recipients, message.as_string())
+        finally:
+            client.quit()
+
+```
+
+app/services/report_definition_service.py:
+
+```python
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Optional
+
+from app.core.config import settings
+from app.services.fenergo_service import ReportSource
+from report_definitions import (
+    cander_report,
+    ccd_delta_report,
+    ccd_email_report,
+    ccd_report,
+    china_gtt_report,
+    edl_report,
+    fenergo_regcentral_euemirextract_report,
+    fenergo_regcentral_report,
+    fenergo_regcentral_ukemirextract_report,
+    product_report,
+    regcentral_mifid_report,
+    singapore_report,
+    uk_product_report,
+)
+
+
+@dataclass
+class ReportDefinition:
+    """Exactly one of sql_file or saved_query_id must be set, never both, never
+    neither - mirrors ReportSource's exclusivity rule in fenergo_service.py.
+
+    archive_path (required, e.g. "GTT/China"): where this report's output lives,
+    relative to the Archive/Failed root - see reporting_orchestrator.py's
+    _resolve_output_directory(). Locally that's settings.download_path/archive_path
+    directly (no Archive/Failed split); once settings.AUDIT_ROOT is set (K8s), it
+    becomes AUDIT_ROOT/Archive/archive_path on success or AUDIT_ROOT/Failed/
+    archive_path if delivery fails after a file was produced (docs/decisions.md
+    2026-08-24). Required, not defaulted - every real report needs a real answer
+    here, not a silent fallback that could be wrong.
+
+    sftp_connection (optional, e.g. "ClientCentralData"): which named SFTP
+    connection (app/services/sftp_connection_service.py) this report delivers to.
+    None means "use the legacy single global SFTP_* settings" - see
+    delivery_service.py.
+
+    additional_sftp_connections (optional, e.g. ("DUCO",)): extra named
+    connections that get the same artifact after sftp_connection's primary
+    delivery - e.g. CCD delivering to both CCD and DUCO. Empty (default) keeps
+    the single-connection behavior unchanged.
+
+    marker_type ("sha256" default): sidecar-file strategy, see
+    reporting_orchestrator.py's _generate_marker_artifact(). Non-"sha256"
+    requires both manifest_* fields set.
+
+    output_filename_template (optional): overrides the default
+    "{report_name}_{date}.csv" output filename, see _resolve_output_filename().
+
+    marker_filename_template (optional, e.g. EDL's "..._Marker_{date}.csv"):
+    a full override for the marker/manifest artifact's filename, used as-is -
+    no ".mrk" appended. None (default): marker keeps the legacy
+    <output filename>.mrk convention, see _generate_marker_artifact().
+
+    output_timestamp_format (optional, e.g. "%Y%m%d%H%M"): overrides the strftime
+    format for that template's "{date}" - default stays "%Y%m%d" (see
+    _timestamp()).
+
+    email_connection (optional, e.g. "AllDownstream"): which named email
+    connection (app/services/email_connection_service.py) this report notifies
+    on run completion. None (default): this report sends no email.
+
+    email_template (optional, e.g. "my_report.html.j2"): filename inside
+    assets/email_templates/ to use instead of the shared default.html.j2."""
+
+    template_file: str
+    archive_path: str
+    sql_file: Optional[str] = None
+    saved_query_id: Optional[str] = None
+    generate_marker: bool = True
+    sftp_connection: Optional[str] = None
+    additional_sftp_connections: tuple[str, ...] = ()
+    marker_type: str = "sha256"
+    output_filename_template: Optional[str] = None
+    marker_filename_template: Optional[str] = None
+    output_timestamp_format: Optional[str] = None
+    email_connection: Optional[str] = None
+    email_template: Optional[str] = None
+    manifest_source_appl: Optional[dict] = None
+    manifest_source_file_static: Optional[dict] = None
+
+    def __post_init__(self):
+        if bool(self.sql_file) == bool(self.saved_query_id):
+            raise ValueError("Exactly one of sql_file or saved_query_id must be set")
+        if self.marker_type != "sha256":
+            if not (self.manifest_source_appl and self.manifest_source_file_static):
+                raise ValueError(
+                    f"marker_type={self.marker_type!r} requires manifest_source_appl "
+                    "and manifest_source_file_static to both be set"
+                )
+            # Pre-declared (any value) so manifest_service.py can update them in
+            # place and preserve whichever position they're declared at.
+            missing = {
+                "recordCount",
+                "dataFileURI",
+            } - self.manifest_source_file_static.keys()
+            if missing:
+                raise ValueError(
+                    f"manifest_source_file_static is missing {sorted(missing)}"
+                )
+
+
+class ReportDefinitionService:
+    """Owns the report-name -> {sql_file | saved_query_id, template_file} registry."""
+
+    _registry: dict[str, ReportDefinition] = {
+        module.REPORT_NAME: ReportDefinition(
+            template_file=module.TEMPLATE_FILE,
+            archive_path=module.ARCHIVE_PATH,
+            sql_file=getattr(module, "SQL_FILE", None),
+            saved_query_id=getattr(module, "SAVED_QUERY_ID", None),
+            generate_marker=getattr(module, "GENERATE_MARKER", True),
+            sftp_connection=getattr(module, "SFTP_CONNECTION", None),
+            additional_sftp_connections=tuple(
+                getattr(module, "ADDITIONAL_SFTP_CONNECTIONS", ())
+            ),
+            marker_type=getattr(module, "MARKER_TYPE", "sha256"),
+            output_filename_template=getattr(module, "OUTPUT_FILENAME_TEMPLATE", None),
+            marker_filename_template=getattr(module, "MARKER_FILENAME_TEMPLATE", None),
+            output_timestamp_format=getattr(module, "OUTPUT_TIMESTAMP_FORMAT", None),
+            email_connection=getattr(module, "EMAIL_CONNECTION", None),
+            email_template=getattr(module, "EMAIL_TEMPLATE", None),
+            manifest_source_appl=getattr(module, "MANIFEST_SOURCE_APPL", None),
+            manifest_source_file_static=getattr(
+                module, "MANIFEST_SOURCE_FILE_STATIC", None
+            ),
+        )
+        for module in (
+            cander_report,
+            ccd_delta_report,
+            ccd_email_report,
+            ccd_report,
+            china_gtt_report,
+            edl_report,
+            fenergo_regcentral_euemirextract_report,
+            fenergo_regcentral_report,
+            fenergo_regcentral_ukemirextract_report,
+            product_report,
+            regcentral_mifid_report,
+            singapore_report,
+            uk_product_report,
+        )
+    }
+
+    @classmethod
+    def get(cls, report_name: str) -> ReportDefinition:
+        try:
+            return cls._registry[report_name]
+        except KeyError:
+            raise KeyError(
+                f"No report definition registered for '{report_name}'"
+            ) from None
+
+    @classmethod
+    def sql_file_path(cls, report_name: str) -> Path:
+        definition = cls.get(report_name)
+        if definition.sql_file is None:
+            raise ValueError(
+                f"Report '{report_name}' is saved-query-based (no local .sql file) - "
+                f"use report_source() instead of sql_file_path()"
+            )
+        return settings.sql_query_path / definition.sql_file
+
+    @classmethod
+    def template_file_path(cls, report_name: str) -> Path:
+        return settings.template_path / cls.get(report_name).template_file
+
+    @classmethod
+    def report_source(cls, report_name: str) -> ReportSource:
+        """Builds the correct ReportSource for a report - reads the .sql file text
+        for sql_file-based definitions, or wraps saved_query_id directly. Callers
+        never need to branch on which variant a report definition uses."""
+        definition = cls.get(report_name)
+        if definition.sql_file is not None:
+            return ReportSource(sql_query=cls.sql_file_path(report_name).read_text())
+        return ReportSource(saved_query_id=definition.saved_query_id)
+
+```
+
+new assets/email_templates/default.html.j2:
+
+```python
+<html>
+  <body>
+    <h2>{{ report_name }} - {{ status }}</h2>
+    <p>Execution ID: {{ execution_id }}</p>
+    {% if output_file_path %}<p>Output: {{ output_file_path }}</p>{% endif %}
+    {% if failure_stage %}<p>Failed at stage: {{ failure_stage }}</p>{% endif %}
+    {% if error_message %}<p>Error: {{ error_message }}</p>{% endif %}
+  </body>
+</html>
+
+```
+
+app/services/reporting_orchestrator.py:
+
+```python
+
+```
+
+## Tests
+
+tests/services/test_email_connection_service.py:
+
+
+```python
+import pytest
+
+from app.services.email_connection_service import EmailConnectionService
+from app.services.notification_service import NotificationConfigError
+
+
+def test_get_raises_for_unknown_connection_name():
+    with pytest.raises(KeyError):
+        EmailConnectionService.get("DoesNotExist")
+
+
+def test_all_downstream_connection_is_registered():
+    assert "AllDownstream" in EmailConnectionService._registry
+
+
+def test_get_parses_comma_separated_recipients_into_list(monkeypatch):
+    monkeypatch.setenv("EMAIL_ALLDOWNSTREAM_RECIPIENTS", "a@x.com,b@x.com")
+
+    result = EmailConnectionService.get("AllDownstream")
+
+    assert result.connection_name == "AllDownstream"
+    assert result.recipients == ["a@x.com", "b@x.com"]
+
+
+def test_get_parses_single_recipient_into_one_item_list(monkeypatch):
+    monkeypatch.setenv("EMAIL_ALLDOWNSTREAM_RECIPIENTS", "a@x.com")
+
+    assert EmailConnectionService.get("AllDownstream").recipients == ["a@x.com"]
+
+
+def test_get_strips_whitespace_around_each_recipient(monkeypatch):
+    monkeypatch.setenv("EMAIL_ALLDOWNSTREAM_RECIPIENTS", " a@x.com , b@x.com ")
+
+    assert EmailConnectionService.get("AllDownstream").recipients == [
+        "a@x.com",
+        "b@x.com",
+    ]
+
+
+def test_get_raises_notification_config_error_when_recipients_env_var_missing(
+    monkeypatch,
+):
+    monkeypatch.delenv("EMAIL_ALLDOWNSTREAM_RECIPIENTS", raising=False)
+
+    with pytest.raises(NotificationConfigError):
+        EmailConnectionService.get("AllDownstream")
+
+
+def test_get_raises_notification_config_error_when_recipients_env_var_is_blank(
+    monkeypatch,
+):
+    monkeypatch.setenv("EMAIL_ALLDOWNSTREAM_RECIPIENTS", " , ")
+
+    with pytest.raises(NotificationConfigError):
+        EmailConnectionService.get("AllDownstream")
+
+```
+
+tests/services/test_notification_service.py:
+
+```python
+import smtplib
+
+import pytest
+
+from app.core.config import settings
+from app.services.notification_service import (
+    NotificationConfigError,
+    NotificationContext,
+    NotificationError,
+    NotificationService,
+)
+
+
+class FakeSMTP:
+    def __init__(self, fail_times=0, fail_exc=OSError):
+        self.sendmail_calls = []
+        self.started_tls = False
+        self.login_calls = []
+        self.quit_calls = 0
+        self._fail_times = fail_times
+        self._fail_exc = fail_exc
+
+    def starttls(self):
+        self.started_tls = True
+
+    def login(self, username, password):
+        self.login_calls.append((username, password))
+
+    def sendmail(self, from_addr, to_addrs, msg):
+        if len(self.sendmail_calls) < self._fail_times:
+            self.sendmail_calls.append((from_addr, to_addrs, msg))
+            raise self._fail_exc("simulated transient failure")
+        self.sendmail_calls.append((from_addr, to_addrs, msg))
+
+    def quit(self):
+        self.quit_calls += 1
+
+
+@pytest.fixture(autouse=True)
+def _email_settings(monkeypatch):
+    monkeypatch.setattr(settings, "SMTP_HOST", "smtp.test")
+    monkeypatch.setattr(settings, "EMAIL_FROM_ADDRESS", "reporting@test")
+    monkeypatch.setattr(settings, "SMTP_USERNAME", None)
+    monkeypatch.setattr(settings, "SMTP_PASSWORD", None)
+    monkeypatch.setattr(settings, "SMTP_USE_TLS", False)
+    monkeypatch.setattr(settings, "EMAIL_RETRY_COUNT", 3)
+
+
+def _context(**overrides):
+    defaults = dict(
+        report_name="ChinaGTTReport",
+        status="SFTP_COMPLETED",
+        execution_id="exec-1",
+        output_file_path="./remote/output.csv",
+        failure_stage=None,
+        error_message=None,
+    )
+    defaults.update(overrides)
+    return NotificationContext(**defaults)
+
+
+_RECIPIENTS = ["a@x.com", "b@x.com"]
+
+
+def test_send_renders_default_template_and_calls_sendmail_with_recipients():
+    fake_smtp = FakeSMTP()
+    service = NotificationService(smtp_client_factory=lambda: fake_smtp)
+
+    service.send(_context(), _RECIPIENTS)
+
+    assert len(fake_smtp.sendmail_calls) == 1
+    from_addr, to_addrs, msg = fake_smtp.sendmail_calls[0]
+    assert from_addr == "reporting@test"
+    assert to_addrs == _RECIPIENTS
+    assert "ChinaGTTReport" in msg
+    assert "SFTP_COMPLETED" in msg
+    assert "exec-1" in msg
+
+
+def test_send_uses_report_specific_template_override_when_given(tmp_path, monkeypatch):
+    template_dir = tmp_path / "assets" / "email_templates"
+    template_dir.mkdir(parents=True)
+    monkeypatch.setattr(settings, "BASE_DIR", tmp_path)
+    (template_dir / "custom.html.j2").write_text("CUSTOM {{ report_name }}")
+    fake_smtp = FakeSMTP()
+    service = NotificationService(smtp_client_factory=lambda: fake_smtp)
+
+    service.send(_context(), _RECIPIENTS, "custom.html.j2")
+
+    _, _, msg = fake_smtp.sendmail_calls[0]
+    assert "CUSTOM ChinaGTTReport" in msg
+
+
+def test_send_builds_subject_including_report_name_and_status():
+    fake_smtp = FakeSMTP()
+    service = NotificationService(smtp_client_factory=lambda: fake_smtp)
+
+    service.send(_context(), _RECIPIENTS)
+
+    _, _, msg = fake_smtp.sendmail_calls[0]
+    assert "Subject:" in msg
+    assert "ChinaGTTReport" in msg.split("Subject:")[1].split("\n")[0]
+
+
+def test_send_raises_notification_config_error_when_smtp_host_missing(monkeypatch):
+    monkeypatch.setattr(settings, "SMTP_HOST", None)
+    service = NotificationService(smtp_client_factory=lambda: FakeSMTP())
+
+    with pytest.raises(NotificationConfigError):
+        service.send(_context(), _RECIPIENTS)
+
+
+def test_send_retries_transient_smtp_failures_up_to_email_retry_count():
+    fake_smtp = FakeSMTP(fail_times=2, fail_exc=OSError)
+    service = NotificationService(smtp_client_factory=lambda: fake_smtp)
+
+    service.send(_context(), _RECIPIENTS)
+
+    assert len(fake_smtp.sendmail_calls) == 3
+
+
+def test_send_raises_notification_error_after_exhausting_retries(monkeypatch):
+    monkeypatch.setattr(settings, "EMAIL_RETRY_COUNT", 3)
+    fake_smtp = FakeSMTP(fail_times=99, fail_exc=smtplib.SMTPException)
+    service = NotificationService(smtp_client_factory=lambda: fake_smtp)
+
+    with pytest.raises(NotificationError):
+        service.send(_context(), _RECIPIENTS)
+
+    assert len(fake_smtp.sendmail_calls) == 3
+
+
+def test_send_does_not_retry_smtp_authentication_error():
+    fake_smtp = FakeSMTP(fail_times=99)
+    fake_smtp._fail_exc = lambda *_: smtplib.SMTPAuthenticationError(535, b"bad creds")
+    service = NotificationService(smtp_client_factory=lambda: fake_smtp)
+
+    with pytest.raises(NotificationError):
+        service.send(_context(), _RECIPIENTS)
+
+    assert len(fake_smtp.sendmail_calls) == 1
+
+```
+
+tests/services/test_report_definition_service.py:
+
+```python
+import pytest
+
+from app.core.config import Settings, settings
+from app.services.email_connection_service import EmailConnectionService
+from app.services.fenergo_service import ReportSource
+from app.services.report_definition_service import (
+    ReportDefinition,
+    ReportDefinitionService,
+)
+from app.services.sftp_connection_service import SFTPConnectionService
+
+
+def test_get_returns_known_report_definition():
+    definition = ReportDefinitionService.get("CANDERReport")
+    assert definition == ReportDefinition(
+        sql_file="CanadianDerivatives_OnboardingStatus_YYYYMMDD.sql",
+        template_file="CanadianDerivatives_OnboardingStatus.xml",
+        archive_path="GTT/Cander",
+        sftp_connection="RegCentral",
+    )
+    assert definition.generate_marker is True
+
+
+def test_generate_marker_defaults_to_true_when_omitted():
+    definition = ReportDefinition(
+        template_file="x.xml", sql_file="x.sql", archive_path="Test/Path"
+    )
+    assert definition.generate_marker is True
+
+
+def test_generate_marker_can_be_explicitly_disabled():
+    definition = ReportDefinition(
+        template_file="x.xml",
+        sql_file="x.sql",
+        archive_path="Test/Path",
+        generate_marker=False,
+    )
+    assert definition.generate_marker is False
+
+
+def test_get_raises_for_unknown_report_name():
+    with pytest.raises(KeyError):
+        ReportDefinitionService.get("DoesNotExist")
+
+
+def test_get_returns_china_gtt_report_definition():
+    definition = ReportDefinitionService.get("ChinaGTTReport")
+    assert definition == ReportDefinition(
+        sql_file="China_OnboardingStatus_YYYYMMDD.sql",
+        template_file="China_OnboardingStatus.xml",
+        archive_path="GTT/China",
+        sftp_connection="ClientCentralData",
+    )
+
+
+def test_get_returns_product_report_definition():
+    definition = ReportDefinitionService.get("ProductReport")
+    assert definition == ReportDefinition(
+        sql_file="Product_OnboardingStatus_YYYYMMDD.sql",
+        template_file="Product_OnboardingStatus.xml",
+        archive_path="GTT/Product",
+        sftp_connection="RegCentral",
+    )
+
+
+def test_get_returns_uk_product_report_definition():
+    definition = ReportDefinitionService.get("UKProductReport")
+    assert definition == ReportDefinition(
+        sql_file="UK_Product_OnboardingStatus_YYYYMMDD.sql",
+        template_file="UK_Product_OnboardingStatus.xml",
+        archive_path="GTT/UKProduct",
+        sftp_connection="RegCentral",
+    )
+
+
+def test_archive_path_is_required():
+    with pytest.raises(TypeError):
+        ReportDefinition(template_file="x.xml", sql_file="x.sql")
+
+
+def test_sftp_connection_defaults_to_none_when_omitted():
+    definition = ReportDefinition(
+        template_file="x.xml", sql_file="x.sql", archive_path="Test/Path"
+    )
+    assert definition.sftp_connection is None
+
+
+def test_sql_and_template_file_paths_resolve_under_settings_paths():
+    sql_path = ReportDefinitionService.sql_file_path("CANDERReport")
+    template_path = ReportDefinitionService.template_file_path("CANDERReport")
+
+    assert sql_path.name == "CanadianDerivatives_OnboardingStatus_YYYYMMDD.sql"
+    assert sql_path.parent == settings.sql_query_path
+    assert template_path.name == "CanadianDerivatives_OnboardingStatus.xml"
+    assert template_path.parent == settings.template_path
+
+
+def test_extract_templates_removed_from_settings():
+    """Hard rule (CLAUDE.md #5): the registry belongs in report_definitions/ files,
+    not hardcoded inside Settings. Settings is for env/secrets only."""
+    assert "EXTRACT_TEMPLATES" not in Settings.model_fields
+
+
+def test_report_definition_rejects_both_sql_file_and_saved_query_id():
+    with pytest.raises(ValueError):
+        ReportDefinition(
+            template_file="x.xml",
+            sql_file="x.sql",
+            saved_query_id="abc-123",
+            archive_path="Test/Path",
+        )
+
+
+def test_report_definition_rejects_neither_sql_file_nor_saved_query_id():
+    with pytest.raises(ValueError):
+        ReportDefinition(template_file="x.xml", archive_path="Test/Path")
+
+
+def test_report_source_reads_sql_file_text_for_sql_file_based_report():
+    source = ReportDefinitionService.report_source("ChinaGTTReport")
+
+    assert source == ReportSource(
+        sql_query=ReportDefinitionService.sql_file_path("ChinaGTTReport").read_text()
+    )
+
+
+def test_report_source_wraps_saved_query_id_for_saved_query_based_report(monkeypatch):
+    saved_query_definition = ReportDefinition(
+        template_file="China_GTT_Report_ExtractTemplate.xml",
+        saved_query_id="saved-query-abc-123",
+        archive_path="GTT/China",
+    )
+    monkeypatch.setitem(
+        ReportDefinitionService._registry,
+        "SavedQueryTestReport",
+        saved_query_definition,
+    )
+
+    source = ReportDefinitionService.report_source("SavedQueryTestReport")
+
+    assert source == ReportSource(saved_query_id="saved-query-abc-123")
+
+
+def test_marker_type_defaults_to_sha256_when_omitted():
+    definition = ReportDefinition(
+        template_file="x.xml", sql_file="x.sql", archive_path="Test/Path"
+    )
+    assert definition.marker_type == "sha256"
+    assert definition.output_filename_template is None
+
+
+def test_marker_type_can_be_set_to_fircosoft_manifest():
+    definition = ReportDefinition(
+        template_file="x.xml",
+        sql_file="x.sql",
+        archive_path="Test/Path",
+        marker_type="fircosoft_manifest",
+        output_filename_template="Fircosoft_Fcore_EDL_Data_{date}.csv",
+        manifest_source_appl={"providingParty": "gbm"},
+        manifest_source_file_static={
+            "fileExtension": "csv",
+            "recordCount": "",
+            "dataFileURI": "",
+        },
+    )
+    assert definition.marker_type == "fircosoft_manifest"
+    assert definition.output_filename_template == "Fircosoft_Fcore_EDL_Data_{date}.csv"
+
+
+def test_non_sha256_marker_type_requires_manifest_fields():
+    with pytest.raises(ValueError):
+        ReportDefinition(
+            template_file="x.xml",
+            sql_file="x.sql",
+            archive_path="Test/Path",
+            marker_type="fircosoft_manifest",
+        )
+
+
+def test_non_sha256_marker_type_requires_record_count_and_data_file_uri_placeholders():
+    """recordCount/dataFileURI must be pre-declared keys in
+    manifest_source_file_static (any value) so manifest_service.py can update
+    them in place and preserve whatever position they're declared at."""
+    with pytest.raises(ValueError):
+        ReportDefinition(
+            template_file="x.xml",
+            sql_file="x.sql",
+            archive_path="Test/Path",
+            marker_type="fircosoft_manifest",
+            manifest_source_appl={"providingParty": "gbm"},
+            manifest_source_file_static={"fileExtension": "csv"},
+        )
+
+
+def test_get_returns_edl_report_definition():
+    definition = ReportDefinitionService.get("EDLReport")
+    assert definition.archive_path == "EDL"
+    assert definition.sftp_connection == "RegCentral"
+    assert definition.marker_type == "fircosoft_manifest"
+    assert definition.output_filename_template == "Fircosoft_Fcore_EDL_Data_{date}.csv"
+    assert (
+        definition.marker_filename_template == "Fircosoft_Fcore_EDL_Marker_{date}.mrk"
+    )
+    assert definition.manifest_source_appl["appAcronym"] == "b8fb"
+    assert definition.manifest_source_file_static["fileExtension"] == "csv"
+
+
+def test_get_returns_ccd_report_definition_with_new_filename_convention():
+    """2026-11-10: CCD's query was reworked to 200 columns and its output filename
+    moved off the default {report_name}_{date}.csv convention - see
+    docs/decisions.md and docs/roadmap.md. Source files were also renamed to match
+    (CCD.sql/CCD.xml -> Fenergo_CCD.sql/Fenergo_CCD.xml)."""
+    definition = ReportDefinitionService.get("CCD")
+    assert definition.sql_file == "Fenergo_CCD.sql"
+    assert definition.template_file == "Fenergo_CCD.xml"
+    assert definition.archive_path == "CCD"
+    assert definition.output_filename_template == "Fenergo_CCD_{date}.csv"
+    assert definition.marker_filename_template is None
+    assert definition.output_timestamp_format is None
+
+
+def test_get_returns_ccd_delta_report_definition():
+    """CCD_Delta is the same report/query/template as CCD, independently
+    schedulable (its own REPORT_NAME), but needs minute-level granularity in its
+    output filename since it runs twice a day - see docs/decisions.md 2026-11-10.
+    Scheduling the twice-daily Mon-Fri cadence itself is external (Airflow/K8s
+    CronJob), not something this registry entry or the CLI enforces."""
+    ccd = ReportDefinitionService.get("CCD")
+    delta = ReportDefinitionService.get("CCD_Delta")
+    assert delta.sql_file == ccd.sql_file
+    assert delta.template_file == ccd.template_file
+    assert delta.archive_path == ccd.archive_path
+    assert delta.sftp_connection == ccd.sftp_connection
+    assert delta.output_filename_template == "Fenergo_CCD_{date}.csv"
+    assert delta.output_timestamp_format == "%Y%m%d%H%M"
+    # CCD_Delta goes to CCD only, not CCD's additional DUCO destination.
+    assert delta.additional_sftp_connections == ()
+
+
+def test_get_returns_ccd_report_definition_delivers_to_ccd_and_duco():
+    definition = ReportDefinitionService.get("CCD")
+    assert definition.sftp_connection == "CCD"
+    assert definition.additional_sftp_connections == ("DUCO",)
+
+
+# Reports whose SFTP destination isn't finalized yet (may end up on RegCentral,
+# ClientCentralData, or a not-yet-registered connection). Pin everything stable,
+# but only require sftp_connection to be unset or a registered connection.
+@pytest.mark.parametrize(
+    "report_name, sql_file, template_file, archive_path",
+    [
+        ("CCD_Email", "CCD_Email.sql", "CCD_Email.xml", "EmailFenergoCCD"),
+        (
+            "Fenergo_RegCentral_EUEMIRExtract",
+            "Fenergo_RegCentral_EUEMIRExtract.sql",
+            "Fenergo_RegCentral_EUEMIRExtract.xml",
+            "RegCentral_EUEMIRTracker",
+        ),
+        (
+            "Fenergo_RegCentral_UKEMIRExtract",
+            "Fenergo_RegCentral_UKEMIRExtract.sql",
+            "Fenergo_RegCentral_UKEMIRExtract.xml",
+            "RegCentral_UKEMIRTracker",
+        ),
+        (
+            "Fenergo_RegCentral",
+            "Fenergo_RegCentral.sql",
+            "Fenergo_RegCentral.xml",
+            "RegCentral",
+        ),
+        (
+            "RegCentral_MiFID",
+            "RegCentral_MiFID.sql",
+            "RegCentral_MiFID.xml",
+            "RegCentral_MiFID",
+        ),
+    ],
+)
+def test_get_returns_report_definition_with_pending_sftp_connection(
+    report_name, sql_file, template_file, archive_path
+):
+    definition = ReportDefinitionService.get(report_name)
+    assert definition.sql_file == sql_file
+    assert definition.template_file == template_file
+    assert definition.archive_path == archive_path
+    assert definition.saved_query_id is None
+    assert definition.generate_marker is True
+    assert definition.marker_type == "sha256"
+    assert (
+        definition.sftp_connection is None
+        or definition.sftp_connection in SFTPConnectionService._registry
+    )
+
+
+@pytest.mark.parametrize("report_name", sorted(ReportDefinitionService._registry))
+def test_every_report_sftp_connection_is_unset_or_registered(report_name):
+    """Catches a typo'd/unregistered SFTP_CONNECTION in any report_definitions/
+    file - unset is allowed (falls back to the legacy global SFTP_* settings)."""
+    connection = ReportDefinitionService.get(report_name).sftp_connection
+    assert connection is None or connection in SFTPConnectionService._registry
+
+
+@pytest.mark.parametrize("report_name", sorted(ReportDefinitionService._registry))
+def test_every_report_additional_sftp_connections_are_registered(report_name):
+    """Catches a typo'd/unregistered ADDITIONAL_SFTP_CONNECTIONS entry (e.g.
+    CCD's DUCO destination) the same way the primary connection is checked."""
+    for connection in ReportDefinitionService.get(
+        report_name
+    ).additional_sftp_connections:
+        assert connection in SFTPConnectionService._registry
+
+
+@pytest.mark.parametrize("report_name", sorted(ReportDefinitionService._registry))
+def test_every_report_email_connection_is_none_or_registered(report_name):
+    """Mirrors the SFTP registration checks above, for the new email feature."""
+    connection = ReportDefinitionService.get(report_name).email_connection
+    assert connection is None or connection in EmailConnectionService._registry
+
+
+@pytest.mark.parametrize("report_name", sorted(ReportDefinitionService._registry))
+def test_every_report_email_connection_and_template_default_to_none(report_name):
+    """No real report has opted into email yet this session - purely additive
+    scaffolding, zero behavior change for any current report."""
+    definition = ReportDefinitionService.get(report_name)
+    assert definition.email_connection is None
+    assert definition.email_template is None
+
+
+def test_sql_file_path_raises_clearly_for_saved_query_based_report(monkeypatch):
+    saved_query_definition = ReportDefinition(
+        template_file="China_GTT_Report_ExtractTemplate.xml",
+        saved_query_id="saved-query-abc-123",
+        archive_path="GTT/China",
+    )
+    monkeypatch.setitem(
+        ReportDefinitionService._registry,
+        "SavedQueryTestReport",
+        saved_query_definition,
+    )
+
+    with pytest.raises(ValueError):
+        ReportDefinitionService.sql_file_path("SavedQueryTestReport")
+
+```
+
+tests/test_cli.py:
+
+```python
+from dataclasses import dataclass
+from typing import Optional
+
+import sqlalchemy.exc
+from typer.testing import CliRunner
+
+from app.services.polling_service import PollResult
+from app.services.reporting_orchestrator import UtilityOperationResult
+from app.cli import _format_cli_error, app
+
+runner = CliRunner()
+
+
+@dataclass
+class FakeExecution:
+    execution_id: str
+    output_file_path: Optional[str] = None
+    fenergo_report_id: Optional[str] = None
+    downloaded_file_path: Optional[str] = None
+    status: str = "SFTP_COMPLETED"
+
+
+def test_run_report_success_prints_completed_and_exits_zero(monkeypatch):
+    async def fake_run_report(
+        self,
+        report_name,
+        generate_marker=None,
+        sftp=None,
+        local_destination=None,
+        track=True,
+        send_email=None,
+    ):
+        assert report_name == "ChinaGTTReport"
+        return FakeExecution(
+            execution_id="exec-1", output_file_path="downloads/out.csv"
+        )
+
+    monkeypatch.setattr(
+        "app.cli.ReportingOrchestrator.run_report", fake_run_report, raising=True
+    )
+
+    result = runner.invoke(app, ["run-report", "ChinaGTTReport"])
+
+    assert result.exit_code == 0
+    assert "SFTP_COMPLETED" in result.stdout
+    assert "exec-1" in result.stdout
+    assert "downloads/out.csv" in result.stdout
+
+
+def test_run_report_no_track_threads_flag_and_omits_execution_id(monkeypatch):
+    calls = []
+
+    async def fake_run_report(
+        self,
+        report_name,
+        generate_marker=None,
+        sftp=None,
+        local_destination=None,
+        track=True,
+        send_email=None,
+    ):
+        calls.append(track)
+        return FakeExecution(
+            execution_id="exec-untracked-1", output_file_path="downloads/out.csv"
+        )
+
+    monkeypatch.setattr(
+        "app.cli.ReportingOrchestrator.run_report", fake_run_report, raising=True
+    )
+
+    result = runner.invoke(app, ["run-report", "ChinaGTTReport", "--no-track"])
+
+    assert result.exit_code == 0
+    assert calls == [False]
+    assert "untracked" in result.stdout
+    assert "exec-untracked-1" not in result.stdout
+
+
+def test_run_report_prints_transformed_status_when_delivery_skipped(monkeypatch):
+    async def fake_run_report(
+        self,
+        report_name,
+        generate_marker=None,
+        sftp=None,
+        local_destination=None,
+        track=True,
+        send_email=None,
+    ):
+        assert sftp is False
+        return FakeExecution(
+            execution_id="exec-1",
+            output_file_path="downloads/out.csv",
+            status="TRANSFORMED",
+        )
+
+    monkeypatch.setattr(
+        "app.cli.ReportingOrchestrator.run_report", fake_run_report, raising=True
+    )
+
+    result = runner.invoke(app, ["run-report", "ChinaGTTReport", "--no-sftp"])
+
+    assert result.exit_code == 0
+    assert "TRANSFORMED" in result.stdout
+    assert "SFTP_COMPLETED" not in result.stdout
+
+
+def test_run_report_threads_output_path_option(monkeypatch, tmp_path):
+    calls = []
+
+    async def fake_run_report(
+        self,
+        report_name,
+        generate_marker=None,
+        sftp=None,
+        local_destination=None,
+        track=True,
+        send_email=None,
+    ):
+        calls.append((sftp, local_destination))
+        return FakeExecution(
+            execution_id="exec-1", output_file_path="downloads/out.csv"
+        )
+
+    monkeypatch.setattr(
+        "app.cli.ReportingOrchestrator.run_report", fake_run_report, raising=True
+    )
+
+    result = runner.invoke(
+        app,
+        ["run-report", "ChinaGTTReport", "--output-path", str(tmp_path / "out")],
+    )
+
+    assert result.exit_code == 0
+    assert calls == [(None, tmp_path / "out")]
+
+
+def test_run_report_no_email_flag_threads_send_email_false(monkeypatch):
+    calls = []
+
+    async def fake_run_report(
+        self,
+        report_name,
+        generate_marker=None,
+        sftp=None,
+        local_destination=None,
+        track=True,
+        send_email=None,
+    ):
+        calls.append(send_email)
+        return FakeExecution(
+            execution_id="exec-1", output_file_path="downloads/out.csv"
+        )
+
+    monkeypatch.setattr(
+        "app.cli.ReportingOrchestrator.run_report", fake_run_report, raising=True
+    )
+
+    result = runner.invoke(app, ["run-report", "ChinaGTTReport", "--no-email"])
+
+    assert result.exit_code == 0
+    assert calls == [False]
+
+
+def test_run_report_email_flag_omitted_passes_none(monkeypatch):
+    calls = []
+
+    async def fake_run_report(
+        self,
+        report_name,
+        generate_marker=None,
+        sftp=None,
+        local_destination=None,
+        track=True,
+        send_email=None,
+    ):
+        calls.append(send_email)
+        return FakeExecution(
+            execution_id="exec-1", output_file_path="downloads/out.csv"
+        )
+
+    monkeypatch.setattr(
+        "app.cli.ReportingOrchestrator.run_report", fake_run_report, raising=True
+    )
+
+    result = runner.invoke(app, ["run-report", "ChinaGTTReport"])
+
+    assert result.exit_code == 0
+    assert calls == [None]
+
+
+def test_run_report_failure_prints_failed_and_exits_nonzero(monkeypatch):
+    async def fake_run_report(
+        self,
+        report_name,
+        generate_marker=None,
+        sftp=None,
+        local_destination=None,
+        track=True,
+        send_email=None,
+    ):
+        raise RuntimeError("simulated pipeline failure")
+
+    monkeypatch.setattr(
+        "app.cli.ReportingOrchestrator.run_report", fake_run_report, raising=True
+    )
+
+    result = runner.invoke(app, ["run-report", "ChinaGTTReport"])
+
+    assert result.exit_code == 1
+    assert "FAILED" in result.stdout
+    assert "simulated pipeline failure" in result.stdout
+
+
+def test_run_report_threads_no_generate_marker_flag_into_orchestrator_call(monkeypatch):
+    calls = []
+
+    async def fake_run_report(
+        self,
+        report_name,
+        generate_marker=None,
+        sftp=None,
+        local_destination=None,
+        track=True,
+        send_email=None,
+    ):
+        calls.append((report_name, generate_marker))
+        return FakeExecution(
+            execution_id="exec-1", output_file_path="downloads/out.csv"
+        )
+
+    monkeypatch.setattr(
+        "app.cli.ReportingOrchestrator.run_report", fake_run_report, raising=True
+    )
+
+    result = runner.invoke(
+        app, ["run-report", "ChinaGTTReport", "--no-generate-marker"]
+    )
+
+    assert result.exit_code == 0
+    assert calls == [("ChinaGTTReport", False)]
+
+
+def test_run_report_generate_marker_flag_defaults_to_none_when_omitted(monkeypatch):
+    calls = []
+
+    async def fake_run_report(
+        self,
+        report_name,
+        generate_marker=None,
+        sftp=None,
+        local_destination=None,
+        track=True,
+        send_email=None,
+    ):
+        calls.append((report_name, generate_marker))
+        return FakeExecution(
+            execution_id="exec-1", output_file_path="downloads/out.csv"
+        )
+
+    monkeypatch.setattr(
+        "app.cli.ReportingOrchestrator.run_report", fake_run_report, raising=True
+    )
+
+    result = runner.invoke(app, ["run-report", "ChinaGTTReport"])
+
+    assert result.exit_code == 0
+    assert calls == [("ChinaGTTReport", None)]
+
+
+def test_transform_report_success_prints_completed_and_exits_zero(
+    monkeypatch, tmp_path
+):
+    input_csv = tmp_path / "existing.csv"
+    input_csv.write_text("a,b\n1,2\n")
+
+    async def fake_transform_existing_csv(
+        self,
+        report_name,
+        input_csv_path,
+        generate_marker=None,
+        execution_id=None,
+        sftp=None,
+        local_destination=None,
+    ):
+        assert report_name == "ChinaGTTReport"
+        assert input_csv_path == input_csv
+        return UtilityOperationResult(
+            execution_id="exec-2", output_path="downloads/transformed.csv"
+        )
+
+    monkeypatch.setattr(
+        "app.cli.ReportingOrchestrator.transform_existing_csv",
+        fake_transform_existing_csv,
+        raising=True,
+    )
+
+    result = runner.invoke(app, ["transform-report", "ChinaGTTReport", str(input_csv)])
+
+    assert result.exit_code == 0
+    assert "COMPLETED" in result.stdout
+    assert "exec-2" in result.stdout
+
+
+def test_transform_report_threads_execution_id_option(monkeypatch, tmp_path):
+    input_csv = tmp_path / "existing.csv"
+    input_csv.write_text("a,b\n1,2\n")
+    calls = []
+
+    async def fake_transform_existing_csv(
+        self,
+        report_name,
+        input_csv_path,
+        generate_marker=None,
+        execution_id=None,
+        sftp=None,
+        local_destination=None,
+    ):
+        calls.append(execution_id)
+        return UtilityOperationResult(
+            execution_id=execution_id, output_path="downloads/transformed.csv"
+        )
+
+    monkeypatch.setattr(
+        "app.cli.ReportingOrchestrator.transform_existing_csv",
+        fake_transform_existing_csv,
+        raising=True,
+    )
+
+    result = runner.invoke(
+        app,
+        [
+            "transform-report",
+            "ChinaGTTReport",
+            str(input_csv),
+            "--execution-id",
+            "exec-9",
+        ],
+    )
+
+    assert result.exit_code == 0
+    assert calls == ["exec-9"]
+    assert "exec-9" in result.stdout
+
+
+def test_transform_report_threads_sftp_and_output_path_options(monkeypatch, tmp_path):
+    input_csv = tmp_path / "existing.csv"
+    input_csv.write_text("a,b\n1,2\n")
+    calls = []
+
+    async def fake_transform_existing_csv(
+        self,
+        report_name,
+        input_csv_path,
+        generate_marker=None,
+        execution_id=None,
+        sftp=None,
+        local_destination=None,
+    ):
+        calls.append((sftp, local_destination))
+        return UtilityOperationResult(
+            execution_id=None, output_path="downloads/transformed.csv"
+        )
+
+    monkeypatch.setattr(
+        "app.cli.ReportingOrchestrator.transform_existing_csv",
+        fake_transform_existing_csv,
+        raising=True,
+    )
+
+    result = runner.invoke(
+        app,
+        [
+            "transform-report",
+            "ChinaGTTReport",
+            str(input_csv),
+            "--no-sftp",
+            "--output-path",
+            str(tmp_path / "out"),
+        ],
+    )
+
+    assert result.exit_code == 0
+    assert calls == [(False, tmp_path / "out")]
+
+
+def test_transform_report_without_execution_id_prints_untracked(monkeypatch, tmp_path):
+    input_csv = tmp_path / "existing.csv"
+    input_csv.write_text("a,b\n1,2\n")
+
+    async def fake_transform_existing_csv(
+        self,
+        report_name,
+        input_csv_path,
+        generate_marker=None,
+        execution_id=None,
+        sftp=None,
+        local_destination=None,
+    ):
+        return UtilityOperationResult(
+            execution_id=None, output_path="downloads/transformed.csv"
+        )
+
+    monkeypatch.setattr(
+        "app.cli.ReportingOrchestrator.transform_existing_csv",
+        fake_transform_existing_csv,
+        raising=True,
+    )
+
+    result = runner.invoke(app, ["transform-report", "ChinaGTTReport", str(input_csv)])
+
+    assert result.exit_code == 0
+    assert "untracked" in result.stdout
+
+
+def test_transform_report_failure_prints_failed_and_exits_nonzero(
+    monkeypatch, tmp_path
+):
+    input_csv = tmp_path / "existing.csv"
+    input_csv.write_text("a,b\n1,2\n")
+
+    async def fake_transform_existing_csv(
+        self,
+        report_name,
+        input_csv_path,
+        generate_marker=None,
+        execution_id=None,
+        sftp=None,
+        local_destination=None,
+    ):
+        raise RuntimeError("simulated transform failure")
+
+    monkeypatch.setattr(
+        "app.cli.ReportingOrchestrator.transform_existing_csv",
+        fake_transform_existing_csv,
+        raising=True,
+    )
+
+    result = runner.invoke(app, ["transform-report", "ChinaGTTReport", str(input_csv)])
+
+    assert result.exit_code == 1
+    assert "FAILED" in result.stdout
+    assert "simulated transform failure" in result.stdout
+
+
+def test_create_marker_success_prints_completed_and_exits_zero(monkeypatch, tmp_path):
+    source_file = tmp_path / "arbitrary.csv"
+    source_file.write_text("a,b\n1,2\n")
+
+    def fake_generate_marker_for_file(
+        self, file_path, execution_id=None, sftp=None, local_destination=None
+    ):
+        assert file_path == source_file
+        return UtilityOperationResult(
+            execution_id="exec-3", output_path=f"{source_file}.mrk"
+        )
+
+    monkeypatch.setattr(
+        "app.cli.ReportingOrchestrator.generate_marker_for_file",
+        fake_generate_marker_for_file,
+        raising=True,
+    )
+
+    result = runner.invoke(app, ["create-marker", str(source_file)])
+
+    assert result.exit_code == 0
+    assert "COMPLETED" in result.stdout
+    assert "exec-3" in result.stdout
+
+
+def test_create_marker_threads_sftp_and_output_path_options(monkeypatch, tmp_path):
+    source_file = tmp_path / "arbitrary.csv"
+    source_file.write_text("a,b\n1,2\n")
+    calls = []
+
+    def fake_generate_marker_for_file(
+        self, file_path, execution_id=None, sftp=None, local_destination=None
+    ):
+        calls.append((sftp, local_destination))
+        return UtilityOperationResult(
+            execution_id=None, output_path=f"{source_file}.mrk"
+        )
+
+    monkeypatch.setattr(
+        "app.cli.ReportingOrchestrator.generate_marker_for_file",
+        fake_generate_marker_for_file,
+        raising=True,
+    )
+
+    result = runner.invoke(
+        app,
+        [
+            "create-marker",
+            str(source_file),
+            "--no-sftp",
+            "--output-path",
+            str(tmp_path / "out"),
+        ],
+    )
+
+    assert result.exit_code == 0
+    assert calls == [(False, tmp_path / "out")]
+
+
+def test_create_marker_failure_prints_failed_and_exits_nonzero(monkeypatch, tmp_path):
+    source_file = tmp_path / "arbitrary.csv"
+    source_file.write_text("a,b\n1,2\n")
+
+    def fake_generate_marker_for_file(
+        self, file_path, execution_id=None, sftp=None, local_destination=None
+    ):
+        raise RuntimeError("simulated marker failure")
+
+    monkeypatch.setattr(
+        "app.cli.ReportingOrchestrator.generate_marker_for_file",
+        fake_generate_marker_for_file,
+        raising=True,
+    )
+
+    result = runner.invoke(app, ["create-marker", str(source_file)])
+
+    assert result.exit_code == 1
+    assert "FAILED" in result.stdout
+    assert "simulated marker failure" in result.stdout
+
+
+def test_submit_success_prints_execution_id_and_fenergo_report_id(monkeypatch):
+    async def fake_submit_report(self, report_name):
+        assert report_name == "ChinaGTTReport"
+        return FakeExecution(execution_id="exec-4", fenergo_report_id="FEN-999")
+
+    monkeypatch.setattr(
+        "app.cli.ReportingOrchestrator.submit_report", fake_submit_report, raising=True
+    )
+
+    result = runner.invoke(app, ["submit", "ChinaGTTReport"])
+
+    assert result.exit_code == 0
+    assert "exec-4" in result.stdout
+    assert "FEN-999" in result.stdout
+
+
+def test_submit_failure_prints_failed_and_exits_nonzero(monkeypatch):
+    async def fake_submit_report(self, report_name):
+        raise RuntimeError("simulated submit failure")
+
+    monkeypatch.setattr(
+        "app.cli.ReportingOrchestrator.submit_report", fake_submit_report, raising=True
+    )
+
+    result = runner.invoke(app, ["submit", "ChinaGTTReport"])
+
+    assert result.exit_code == 1
+    assert "FAILED" in result.stdout
+    assert "simulated submit failure" in result.stdout
+
+
+def test_poll_success_prints_presigned_url(monkeypatch):
+    async def fake_poll_execution(self, execution_id, once=False):
+        assert execution_id == "exec-4"
+        return PollResult(
+            status="Completed", presigned_url="https://example.test/x.csv"
+        )
+
+    monkeypatch.setattr(
+        "app.cli.ReportingOrchestrator.poll_execution",
+        fake_poll_execution,
+        raising=True,
+    )
+
+    result = runner.invoke(app, ["poll", "exec-4"])
+
+    assert result.exit_code == 0
+    assert "https://example.test/x.csv" in result.stdout
+
+
+def test_poll_failure_prints_failed_and_exits_nonzero(monkeypatch):
+    async def fake_poll_execution(self, execution_id, once=False):
+        raise RuntimeError("simulated poll failure")
+
+    monkeypatch.setattr(
+        "app.cli.ReportingOrchestrator.poll_execution",
+        fake_poll_execution,
+        raising=True,
+    )
+
+    result = runner.invoke(app, ["poll", "exec-4"])
+
+    assert result.exit_code == 1
+    assert "FAILED" in result.stdout
+    assert "simulated poll failure" in result.stdout
+
+
+def test_poll_once_flag_threads_through_to_orchestrator(monkeypatch):
+    calls = []
+
+    async def fake_poll_execution(self, execution_id, once=False):
+        calls.append((execution_id, once))
+        return PollResult(
+            status="Completed", presigned_url="https://example.test/x.csv"
+        )
+
+    monkeypatch.setattr(
+        "app.cli.ReportingOrchestrator.poll_execution",
+        fake_poll_execution,
+        raising=True,
+    )
+
+    result = runner.invoke(app, ["poll", "exec-4", "--once"])
+
+    assert result.exit_code == 0
+    assert calls == [("exec-4", True)]
+
+
+def test_poll_once_pending_status_prints_pending_and_exits_nonzero_not_failed(
+    monkeypatch,
+):
+    async def fake_poll_execution(self, execution_id, once=False):
+        return PollResult(status="Pending")
+
+    monkeypatch.setattr(
+        "app.cli.ReportingOrchestrator.poll_execution",
+        fake_poll_execution,
+        raising=True,
+    )
+
+    result = runner.invoke(app, ["poll", "exec-4", "--once"])
+
+    assert result.exit_code == 1
+    assert "PENDING" in result.stdout
+    assert "FAILED" not in result.stdout
+    assert "status=Pending" in result.stdout
+
+
+def test_poll_once_completed_exits_zero(monkeypatch):
+    async def fake_poll_execution(self, execution_id, once=False):
+        return PollResult(
+            status="Completed", presigned_url="https://example.test/x.csv"
+        )
+
+    monkeypatch.setattr(
+        "app.cli.ReportingOrchestrator.poll_execution",
+        fake_poll_execution,
+        raising=True,
+    )
+
+    result = runner.invoke(app, ["poll", "exec-4", "--once"])
+
+    assert result.exit_code == 0
+    assert "COMPLETED" in result.stdout
+    assert "https://example.test/x.csv" in result.stdout
+
+
+def test_download_success_prints_downloaded_file_path(monkeypatch):
+    async def fake_download_execution(self, execution_id, presigned_url):
+        assert execution_id == "exec-4"
+        assert presigned_url == "https://example.test/x.csv"
+        return FakeExecution(
+            execution_id="exec-4", downloaded_file_path="downloads/x.csv"
+        )
+
+    monkeypatch.setattr(
+        "app.cli.ReportingOrchestrator.download_execution",
+        fake_download_execution,
+        raising=True,
+    )
+
+    result = runner.invoke(app, ["download", "exec-4", "https://example.test/x.csv"])
+
+    assert result.exit_code == 0
+    assert "downloads/x.csv" in result.stdout
+
+
+def test_download_failure_prints_failed_and_exits_nonzero(monkeypatch):
+    async def fake_download_execution(self, execution_id, presigned_url):
+        raise RuntimeError("simulated download failure")
+
+    monkeypatch.setattr(
+        "app.cli.ReportingOrchestrator.download_execution",
+        fake_download_execution,
+        raising=True,
+    )
+
+    result = runner.invoke(app, ["download", "exec-4", "https://example.test/x.csv"])
+
+    assert result.exit_code == 1
+    assert "FAILED" in result.stdout
+    assert "simulated download failure" in result.stdout
+
+
+def test_transform_success_prints_output(monkeypatch):
+    async def fake_transform_execution(self, execution_id):
+        assert execution_id == "exec-4"
+        return FakeExecution(
+            execution_id="exec-4", output_file_path="downloads/out.csv"
+        )
+
+    monkeypatch.setattr(
+        "app.cli.ReportingOrchestrator.transform_execution",
+        fake_transform_execution,
+        raising=True,
+    )
+
+    result = runner.invoke(app, ["transform", "exec-4"])
+
+    assert result.exit_code == 0
+    assert "downloads/out.csv" in result.stdout
+
+
+def test_transform_failure_prints_failed_and_exits_nonzero(monkeypatch):
+    async def fake_transform_execution(self, execution_id):
+        raise RuntimeError("simulated transform failure")
+
+    monkeypatch.setattr(
+        "app.cli.ReportingOrchestrator.transform_execution",
+        fake_transform_execution,
+        raising=True,
+    )
+
+    result = runner.invoke(app, ["transform", "exec-4"])
+
+    assert result.exit_code == 1
+    assert "FAILED" in result.stdout
+    assert "simulated transform failure" in result.stdout
+
+
+def test_deliver_success_prints_remote_path(monkeypatch, tmp_path):
+    source_file = tmp_path / "arbitrary.csv"
+    source_file.write_text("a,b\n1,2\n")
+
+    def fake_deliver_file(
+        self, local_path, target="success", remote_filename=None, execution_id=None
+    ):
+        assert local_path == source_file
+        assert target == "success"
+        assert remote_filename is None
+        return UtilityOperationResult(
+            execution_id="exec-5", output_path="success/arbitrary.csv"
+        )
+
+    monkeypatch.setattr(
+        "app.cli.ReportingOrchestrator.deliver_file", fake_deliver_file, raising=True
+    )
+
+    result = runner.invoke(app, ["deliver", str(source_file)])
+
+    assert result.exit_code == 0
+    assert "success/arbitrary.csv" in result.stdout
+
+
+def test_deliver_threads_target_and_remote_filename_options(monkeypatch, tmp_path):
+    source_file = tmp_path / "arbitrary.csv"
+    source_file.write_text("a,b\n1,2\n")
+    calls = []
+
+    def fake_deliver_file(
+        self, local_path, target="success", remote_filename=None, execution_id=None
+    ):
+        calls.append((local_path, target, remote_filename))
+        return UtilityOperationResult(
+            execution_id="exec-5", output_path="error/renamed.csv"
+        )
+
+    monkeypatch.setattr(
+        "app.cli.ReportingOrchestrator.deliver_file", fake_deliver_file, raising=True
+    )
+
+    result = runner.invoke(
+        app,
+        [
+            "deliver",
+            str(source_file),
+            "--target",
+            "error",
+            "--remote-filename",
+            "renamed.csv",
+        ],
+    )
+
+    assert result.exit_code == 0
+    assert calls == [(source_file, "error", "renamed.csv")]
+
+
+def test_deliver_failure_prints_failed_and_exits_nonzero(monkeypatch, tmp_path):
+    source_file = tmp_path / "arbitrary.csv"
+    source_file.write_text("a,b\n1,2\n")
+
+    def fake_deliver_file(
+        self, local_path, target="success", remote_filename=None, execution_id=None
+    ):
+        raise RuntimeError("simulated deliver failure")
+
+    monkeypatch.setattr(
+        "app.cli.ReportingOrchestrator.deliver_file", fake_deliver_file, raising=True
+    )
+
+    result = runner.invoke(app, ["deliver", str(source_file)])
+
+    assert result.exit_code == 1
+    assert "FAILED" in result.stdout
+    assert "simulated deliver failure" in result.stdout
+
+
+def test_deliver_threads_execution_id_option(monkeypatch, tmp_path):
+    source_file = tmp_path / "arbitrary.csv"
+    source_file.write_text("a,b\n1,2\n")
+    calls = []
+
+    def fake_deliver_file(
+        self, local_path, target="success", remote_filename=None, execution_id=None
+    ):
+        calls.append(execution_id)
+        return UtilityOperationResult(
+            execution_id=execution_id, output_path="success/arbitrary.csv"
+        )
+
+    monkeypatch.setattr(
+        "app.cli.ReportingOrchestrator.deliver_file", fake_deliver_file, raising=True
+    )
+
+    result = runner.invoke(
+        app, ["deliver", str(source_file), "--execution-id", "exec-9"]
+    )
+
+    assert result.exit_code == 0
+    assert calls == ["exec-9"]
+    assert "exec-9" in result.stdout
+
+
+def test_deliver_without_execution_id_prints_untracked(monkeypatch, tmp_path):
+    source_file = tmp_path / "arbitrary.csv"
+    source_file.write_text("a,b\n1,2\n")
+
+    def fake_deliver_file(
+        self, local_path, target="success", remote_filename=None, execution_id=None
+    ):
+        return UtilityOperationResult(
+            execution_id=None, output_path="success/arbitrary.csv"
+        )
+
+    monkeypatch.setattr(
+        "app.cli.ReportingOrchestrator.deliver_file", fake_deliver_file, raising=True
+    )
+
+    result = runner.invoke(app, ["deliver", str(source_file)])
+
+    assert result.exit_code == 0
+    assert "untracked" in result.stdout
+
+
+def test_format_cli_error_hides_raw_sqlalchemy_error_text():
+    exc = sqlalchemy.exc.OperationalError(
+        "SELECT 1", {}, Exception("no such table: report_execution")
+    )
+
+    message = _format_cli_error(exc)
+
+    assert "sqlite" not in message.lower()
+    assert "no such table" not in message.lower()
+    assert "database" in message.lower()
+
+
+def test_format_cli_error_preserves_non_database_errors():
+    assert _format_cli_error(ValueError("something else failed")) == (
+        "something else failed"
+    )
+
+
+def test_run_report_hides_database_error_details(monkeypatch):
+    async def fake_run_report(
+        self,
+        report_name,
+        generate_marker=None,
+        sftp=None,
+        local_destination=None,
+        track=True,
+        send_email=None,
+    ):
+        raise sqlalchemy.exc.OperationalError(
+            "SELECT 1", {}, Exception("no such table: report_execution")
+        )
+
+    monkeypatch.setattr(
+        "app.cli.ReportingOrchestrator.run_report", fake_run_report, raising=True
+    )
+
+    result = runner.invoke(app, ["run-report", "ChinaGTTReport"])
+
+    assert result.exit_code == 1
+    assert "FAILED" in result.stdout
+    assert "sqlite" not in result.stdout.lower()
+    assert "no such table" not in result.stdout.lower()
+
+```
+
+tests/services/test_reporting_orchestrator.py:
+
+```python
+```
+
+
 # Prompt: TMX service scoping interview
 
 Paste everything below into your AI chat of choice to scope the new "TMX service" for
