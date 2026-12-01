@@ -25,6 +25,19 @@ Worth noting for the call, since it's good context either way:
 
 I've saved the app's AppSec-relevant profile (architecture, data sensitivity, network posture, the inbound-listener caveat) plus both confirmed determinations to memory, so I can run the remaining 3+ workflows against the same facts without re-deriving them each time — just send the next image.
 
+
+## DAST workflow: not applicable
+
+DAST tools work by dynamically attacking a *running, reachable* application over HTTP — it's a black-box scan against a live web interface. This flow's own branches assume that's true (routes through "Does local IS&C have WIS [Web Interface Scanner]?", "Request web scan") — there's no path in this diagram for an app with no web interface to scan at all.
+
+Fenergo-platform has nothing to point a DAST scanner at: no listening port, no web interface, no HTTP endpoint — it's a CLI batch job that runs to completion and exits. Consistent with the first workflow's "Web App? No" answer, DAST is **not applicable** today, for the same underlying reason (no web surface), not a new reason.
+
+Same caveat as before: if the planned inbound Fenergo notification listener ever gets built, that endpoint would become exactly the kind of live web target this DAST flow is designed to scan.
+
+I've updated the saved profile with this third confirmed workflow — send the next one whenever ready.
+
+## Summary
+
 Since **Web App = No**, per the diagram's own wiring you go straight to **Not in Scope** — the Critical-Information-Asset / Internet-Facing / Public-Cloud checks only fire *after* a "Web App? Yes", and the written standard at the bottom of the page confirms this explicitly ("All **web applications** that are... CIA / Internet Facing / Public Cloud... All mobile applications" — nothing about plain batch/CLI apps regardless of data sensitivity).
 
 Also note the page's own line: *"should the team determine the application is not in scope, please engage Security Enablement and Application Security"* — so this isn't self-certify-and-done; you'll need to formally log the determination with them, which lines up with why you have this call.
