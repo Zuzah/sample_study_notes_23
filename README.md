@@ -14,8 +14,6 @@ Walking the flowchart against the actual codebase:
 
 Since **Web App = No**, per the diagram's own wiring you go straight to **Not in Scope** — the Critical-Information-Asset / Internet-Facing / Public-Cloud checks only fire *after* a "Web App? Yes", and the written standard at the bottom of the page confirms this explicitly ("All **web applications** that are... CIA / Internet Facing / Public Cloud... All mobile applications" — nothing about plain batch/CLI apps regardless of data sensitivity).
 
-**One important caveat to raise yourself on the call, proactively:** there's a confirmed (not speculative) future feature — the inbound Fenergo notification listener (`docs/inbound_notification_listener.md`) — where this app will host an HTTP endpoint (`POST .../fenergo/reporting/notifications`) that Fenergo calls into. That's a web API by their own definition, and it would almost certainly also be internet-facing (an external SaaS needs to reach it). **It's design-only, zero code written yet**, so it doesn't change today's answer — but the moment it's built, this app flips straight to Mandatory AppSec. Worth saying this out loud so the "not in scope" determination is understood as current-state, not permanent, and so they don't find out about it later and wonder why it wasn't disclosed.
-
 Also note the page's own line: *"should the team determine the application is not in scope, please engage Security Enablement and Application Security"* — so this isn't self-certify-and-done; you'll need to formally log the determination with them, which lines up with why you have this call.
 
 ---
