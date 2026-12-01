@@ -1,6 +1,47 @@
 # sample_study_notes_23
 KYC/Help
 
+
+## Scope determination: **Out of Scope** (today)
+
+Walking the flowchart against the actual codebase:
+
+| Question | Answer | Why |
+|---|---|---|
+| BNS Developed App? | **Yes** | In-house Python app, we own the source |
+| Mobile App? | **No** | N/A |
+| Web App? (website / web service / web API / microservices) | **No** | It's a CLI batch tool (`python -m app.cli run-report ...`) run as a Kubernetes **Job** (run-to-completion), not a **Service**. Confirmed: no FastAPI/Flask/any web framework anywhere in `requirements.txt` or the code, no `ports:` in `docker-compose.yml`, no `Service`/ports in the k8s manifests. There's no listening socket anywhere in this app. |
+
+Since **Web App = No**, per the diagram's own wiring you go straight to **Not in Scope** — the Critical-Information-Asset / Internet-Facing / Public-Cloud checks only fire *after* a "Web App? Yes", and the written standard at the bottom of the page confirms this explicitly ("All **web applications** that are... CIA / Internet Facing / Public Cloud... All mobile applications" — nothing about plain batch/CLI apps regardless of data sensitivity).
+
+**One important caveat to raise yourself on the call, proactively:** there's a confirmed (not speculative) future feature — the inbound Fenergo notification listener (`docs/inbound_notification_listener.md`) — where this app will host an HTTP endpoint (`POST .../fenergo/reporting/notifications`) that Fenergo calls into. That's a web API by their own definition, and it would almost certainly also be internet-facing (an external SaaS needs to reach it). **It's design-only, zero code written yet**, so it doesn't change today's answer — but the moment it's built, this app flips straight to Mandatory AppSec. Worth saying this out loud so the "not in scope" determination is understood as current-state, not permanent, and so they don't find out about it later and wonder why it wasn't disclosed.
+
+Also note the page's own line: *"should the team determine the application is not in scope, please engage Security Enablement and Application Security"* — so this isn't self-certify-and-done; you'll need to formally log the determination with them, which lines up with why you have this call.
+
+---
+
+## Call notes
+
+**What the app does (one line):** Submits a SQL query to Fenergo's Advanced Reporting API, polls until ready, downloads the CSV, remaps columns via an XML template, generates a checksum/manifest, delivers both files over SFTP, optionally emails a completion notice. Runs on a schedule/on-demand as a Kubernetes Job, then exits — it never stays running.
+
+**What's exposed / network posture — all outbound, nothing inbound:**
+- Fenergo Advanced Reporting API — outbound HTTPS only (we call them, OAuth client-credentials)
+- SFTP delivery to several named downstream destinations (RegCentral, ClientCentralData, TMX, etc.) — outbound only, paramiko with `RejectPolicy` + a pinned `known_hosts` file (no auto-trust-on-first-use)
+- SMTP for completion emails — outbound only
+- SQL Server (bank-operated) — only for this app's own internal run-tracking (did report X run, when, success/failure); never business/report data
+- **No listening ports, no web server, no public endpoint today.**
+
+**Data handled:** client/entity onboarding and relationship data pulled from Fenergo (legal entity names, counterparty relationships) for regulatory/compliance reports (EDL/Fircosoft sanctions-screening feed, GTT onboarding-status feeds for China/Singapore/Product, CCD). One report's own manifest metadata explicitly tags its security classification as `"cpi"` — worth naming that to AppSec as acknowledgment the data itself is sensitive even though the app isn't web-facing.
+
+**Deployment:** Rancher-managed Kubernetes cluster (internal, not a public cloud provider), SQL Server for persistence (also internal/bank-operated) — so "Public Cloud?" is a No today regardless of the Web App gate.
+
+**Anything of security concern I noticed (worth mentioning proactively, nothing blocking):**
+- All secrets (Fenergo client secret, SFTP keys, SMTP/DB passwords) come from env vars / Vault at runtime — none committed to the repo.
+- SFTP host-key verification is strict (`RejectPolicy`, pinned `known_hosts`) — good control, worth naming as a positive.
+- `HTTPX_VERIFY_SSL` and `SMTP_USE_TLS` both default to `True`.
+- One thing you may get asked about: the SQL Server ODBC connection string sets `TrustServerCertificate=yes`, which skips server-certificate validation on that one connection. It's inside the internal network, but it's the one TLS-verification exception in the codebase — have an answer ready for why (likely just "self-signed internal cert, no public CA chain to validate against") in case they probe it.
+- The planned inbound listener (above) is the one item that will need its own AppSec review when built — flag it now as "coming," not hide it.
+
 # EMAIL design
 
 ```env
