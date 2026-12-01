@@ -12,6 +12,19 @@ Walking the flowchart against the actual codebase:
 | Mobile App? | **No** | N/A |
 | Web App? (website / web service / web API / microservices) | **No** | It's a CLI batch tool (`python -m app.cli run-report ...`) run as a Kubernetes **Job** (run-to-completion), not a **Service**. Confirmed: no FastAPI/Flask/any web framework anywhere in `requirements.txt` or the code, no `ports:` in `docker-compose.yml`, no `Service`/ports in the k8s manifests. There's no listening socket anywhere in this app. |
 
+## SAST workflow: not currently applicable
+
+This diagram is different in kind from the first one — it's not a scoping gate (no "BNS app / mobile / web app" diamonds), it's the **sign-off procedure** that runs *after* an app has already been determined to need SAST. It picks up at "commit code" and assumes scanning is already mandatory for you.
+
+Applicability therefore inherits from the first workflow's result, not from anything new in this diagram: since fenergo-platform came out **Not in Scope** (no web-app component), and that first page explicitly ties "SAST, SCA, DAST, and MAST ... for every Production Release" to the in-scope determination, this sign-off flow isn't currently triggered for your production releases.
+
+Worth noting for the call, since it's good context either way:
+
+- **How it works once it does apply** (e.g. if/when the inbound Fenergo listener ships and flips you to in-scope): pipeline or local SAST run on commit → Critical/High findings get reviewed → evidence collected and sent to Global IS&C/AppSec → they validate for false positives → conditional sign-off goes through JIRA if requested → AppSec registers the SAST assessment in JIRA and generates the formal sign-off → sent back to the dev team. That's a real CI/CD integration point you don't have today (no pipeline SAST tooling currently wired in, since there's never been a trigger to need one).
+- This is also a second, independent confirmation of the "not in scope" conclusion — it reinforces what to say on the call rather than changing it.
+
+I've saved the app's AppSec-relevant profile (architecture, data sensitivity, network posture, the inbound-listener caveat) plus both confirmed determinations to memory, so I can run the remaining 3+ workflows against the same facts without re-deriving them each time — just send the next image.
+
 Since **Web App = No**, per the diagram's own wiring you go straight to **Not in Scope** — the Critical-Information-Asset / Internet-Facing / Public-Cloud checks only fire *after* a "Web App? Yes", and the written standard at the bottom of the page confirms this explicitly ("All **web applications** that are... CIA / Internet Facing / Public Cloud... All mobile applications" — nothing about plain batch/CLI apps regardless of data sensitivity).
 
 Also note the page's own line: *"should the team determine the application is not in scope, please engage Security Enablement and Application Security"* — so this isn't self-certify-and-done; you'll need to formally log the determination with them, which lines up with why you have this call.
