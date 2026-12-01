@@ -1,6 +1,273 @@
 # sample_study_notes_23
 KYC/Help
 
+# New Reports
+
+assets/templates/Fenergo_RegCentral_APAC.xml:
+
+```xml
+<?xml version="1.0" encoding="utf-8" ?>
+<!-- Source=Target deliberately identical for now - real Target renames come later,
+     once transform is actually needed (see docs/decisions.md). -->
+<ExtractConfig ExtractType="CSV" DateFormat="M/d/yyyy h:mm:ss tt" MaxRetry="5">
+    <RecordTemplate>
+        <Column Assignment="1" Source="fid" Target="fid" DataType="String" />
+        <Column Assignment="2" Source="legal_entity_name" Target="legal_entity_name" DataType="String" />
+        <Column Assignment="3" Source="lei" Target="lei" DataType="String" />
+        <Column Assignment="4" Source="applicable_jurisdiction" Target="applicable_jurisdiction" DataType="String" />
+        <Column Assignment="5" Source="country_of_incorporation_establishment" Target="country_of_incorporation_establishment" DataType="String" />
+        <Column Assignment="6" Source="principal_business_place" Target="principal_business_place" DataType="String" />
+        <Column Assignment="7" Source="mas_entity_categorization" Target="mas_entity_categorization" DataType="String" />
+        <Column Assignment="8" Source="specified_persons_type" Target="specified_persons_type" DataType="String" />
+        <Column Assignment="9" Source="trading_capacity_specified_person" Target="trading_capacity_specified_person" DataType="String" />
+        <Column Assignment="10" Source="exempt_person_status" Target="exempt_person_status" DataType="String" />
+        <Column Assignment="11" Source="exempt_person_multilateral_agency_organisation_or_entity_details" Target="exempt_person_multilateral_agency_organisation_or_entity_details" DataType="String" />
+        <Column Assignment="12" Source="mas_counterparty_type" Target="mas_counterparty_type" DataType="String" />
+        <Column Assignment="13" Source="mas_industry_type" Target="mas_industry_type" DataType="String" />
+        <Column Assignment="14" Source="mas_requirements_met" Target="mas_requirements_met" DataType="String" />
+        <Column Assignment="15" Source="mas_has_the_entity_provided_consent_to_report" Target="mas_has_the_entity_provided_consent_to_report" DataType="String" />
+        <Column Assignment="16" Source="mas_consent_to_report_country_details" Target="mas_consent_to_report_country_details" DataType="String" />
+        <Column Assignment="17" Source="consent_to_disclosure" Target="consent_to_disclosure" DataType="String" />
+        <Column Assignment="18" Source="client_consent_to_trade_reporting" Target="client_consent_to_trade_reporting" DataType="String" />
+        <Column Assignment="19" Source="clearing_threshold_exceeded_sgd20billion" Target="clearing_threshold_exceeded_sgd20billion" DataType="String" />
+        <Column Assignment="20" Source="asic_entity_classification" Target="asic_entity_classification" DataType="String" />
+        <Column Assignment="21" Source="is_the_entity_a_phase_3_entity_who_will_use_single_sided_reporting" Target="is_the_entity_a_phase_3_entity_who_will_use_single_sided_reporting" DataType="String" />
+        <Column Assignment="22" Source="clearing_entity_type" Target="clearing_entity_type" DataType="String" />
+        <Column Assignment="23" Source="trading_capacity_of_reporting_counterparty" Target="trading_capacity_of_reporting_counterparty" DataType="String" />
+        <Column Assignment="24" Source="asic_has_the_entity_provided_consent_to_report" Target="asic_has_the_entity_provided_consent_to_report" DataType="String" />
+        <Column Assignment="25" Source="asic_consent_to_report_country_details" Target="asic_consent_to_report_country_details" DataType="String" />
+        <Column Assignment="26" Source="clearing_threshold_exceeded_au100billion" Target="clearing_threshold_exceeded_au100billion" DataType="String" />
+    </RecordTemplate>
+</ExtractConfig>
+
+```
+
+assets/templates/Mifid_Onboarding.xml:
+
+```xml
+<?xml version="1.0" encoding="utf-8" ?>
+<!-- Source=Target deliberately identical for now - real Target renames come later,
+     once transform is actually needed (see docs/decisions.md). -->
+<ExtractConfig ExtractType="CSV" DateFormat="M/d/yyyy h:mm:ss tt" MaxRetry="5">
+    <RecordTemplate>
+        <Column Assignment="1" Source="Fenergo ID" Target="Fenergo ID" DataType="String" />
+        <Column Assignment="2" Source="Legal Entity Type" Target="Legal Entity Type" DataType="String" />
+        <Column Assignment="3" Source="Legal Entity Name" Target="Legal Entity Name" DataType="String" />
+        <Column Assignment="4" Source="LEI" Target="LEI" DataType="String" />
+        <Column Assignment="5" Source="Associated Asset Manager" Target="Associated Asset Manager" DataType="String" />
+        <Column Assignment="6" Source="Non-GBM or Agency Indicator" Target="Non-GBM or Agency Indicator" DataType="String" />
+        <Column Assignment="7" Source="Non-GBM or Agency Category" Target="Non-GBM or Agency Category" DataType="String" />
+        <Column Assignment="8" Source="KYC Level" Target="KYC Level" DataType="String" />
+        <Column Assignment="9" Source="Data Source" Target="Data Source" DataType="String" />
+        <Column Assignment="10" Source="Match ID (Markit)" Target="Match ID (Markit)" DataType="String" />
+        <Column Assignment="11" Source="ISDA Amend Data Set" Target="ISDA Amend Data Set" DataType="String" />
+        <Column Assignment="12" Source="Source Data Bilaterally" Target="Source Data Bilaterally" DataType="String" />
+        <Column Assignment="13" Source="MiFID II Good To Trade" Target="MiFID II Good To Trade" DataType="String" />
+        <Column Assignment="14" Source="MiFID II Classification" Target="MiFID II Classification" DataType="String" />
+        <Column Assignment="15" Source="MiFID II Classification Override" Target="MiFID II Classification Override" DataType="String" />
+        <Column Assignment="16" Source="MiFID II Legal Entity Type" Target="MiFID II Legal Entity Type" DataType="String" />
+        <Column Assignment="17" Source="Is the entity conducting Eligible Counterparty business?" Target="Is the entity conducting Eligible Counterparty business?" DataType="String" />
+        <Column Assignment="18" Source="Is The Entity Regulated?" Target="Is The Entity Regulated?" DataType="String" />
+        <Column Assignment="19" Source="Does the client possess sufficient knowledge and experience to be classified as a Per Se Professional client?" Target="Does the client possess sufficient knowledge and experience to be classified as a Per Se Professional client?" DataType="String" />
+        <Column Assignment="20" Source="Details/Notes" Target="Details/Notes" DataType="String" />
+        <Column Assignment="21" Source="Has express confirmation that the client agrees to be treated as an eligible counterparty been obtained?" Target="Has express confirmation that the client agrees to be treated as an eligible counterparty been obtained?" DataType="String" />
+        <Column Assignment="22" Source="Is the Balance Sheet at least EUR 20m?" Target="Is the Balance Sheet at least EUR 20m?" DataType="String" />
+        <Column Assignment="23" Source="Is the Net Turnover at least EUR 40m?" Target="Is the Net Turnover at least EUR 40m?" DataType="String" />
+        <Column Assignment="24" Source="Are Own Funds at least EUR 2m?" Target="Are Own Funds at least EUR 2m?" DataType="String" />
+        <Column Assignment="25" Source="Client Expertise_Experience and Knowledge" Target="Client Expertise_Experience and Knowledge" DataType="String" />
+        <Column Assignment="26" Source="Capability to make investment decisions and understand risks" Target="Capability to make investment decisions and understand risks" DataType="String" />
+        <Column Assignment="27" Source="Portfolio" Target="Portfolio" DataType="String" />
+        <Column Assignment="28" Source="Transactions" Target="Transactions" DataType="String" />
+        <Column Assignment="29" Source="Experience" Target="Experience" DataType="String" />
+        <Column Assignment="30" Source="LGPS" Target="LGPS" DataType="String" />
+        <Column Assignment="31" Source="Confirmation of treatment as a professional client" Target="Confirmation of treatment as a professional client" DataType="String" />
+        <Column Assignment="32" Source="Protection and investor compensation warning" Target="Protection and investor compensation warning" DataType="String" />
+        <Column Assignment="33" Source="Awareness of consequences" Target="Awareness of consequences" DataType="String" />
+        <Column Assignment="34" Source="Country of Incorporation / Establishment" Target="Country of Incorporation / Establishment" DataType="String" />
+        <Column Assignment="35" Source="Record MiFID II Consent" Target="Record MiFID II Consent" DataType="String" />
+        <Column Assignment="36" Source="Consent to execution of orders outside a Regulated Market_Multilateral Trading Facility or Organised Trading Facility" Target="Consent to execution of orders outside a Regulated Market_Multilateral Trading Facility or Organised Trading Facility" DataType="String" />
+        <Column Assignment="37" Source="Consent Date : execution of orders outside an RM OTF/MTF" Target="Consent Date : execution of orders outside an RM OTF/MTF" DataType="String" />
+        <Column Assignment="38" Source="Consent to internally fill orders in a non-SI/OTC capacity" Target="Consent to internally fill orders in a non-SI/OTC capacity" DataType="String" />
+        <Column Assignment="39" Source="Consent Date: internally fill orders in a non-SI/OTC capacity" Target="Consent Date: internally fill orders in a non-SI/OTC capacity" DataType="String" />
+        <Column Assignment="40" Source="Consent to non-publication of Limit Orders" Target="Consent to non-publication of Limit Orders" DataType="String" />
+        <Column Assignment="41" Source="Consent Date : non-publication of Limit Orders" Target="Consent Date : non-publication of Limit Orders" DataType="String" />
+        <Column Assignment="42" Source="Consent to placement of Client Money in qualifying money market funds" Target="Consent to placement of Client Money in qualifying money market funds" DataType="String" />
+        <Column Assignment="43" Source="Consent Date: placement of Client Money in qualifying money market funds" Target="Consent Date: placement of Client Money in qualifying money market funds" DataType="String" />
+        <Column Assignment="44" Source="Consent to use of Custody Investments" Target="Consent to use of Custody Investments" DataType="String" />
+        <Column Assignment="45" Source="Consent date: use of Custody Investments" Target="Consent date: use of Custody Investments" DataType="String" />
+        <Column Assignment="46" Source="Consent to provision of information by website" Target="Consent to provision of information by website" DataType="String" />
+        <Column Assignment="47" Source="Consent Date : provision of information by website" Target="Consent Date : provision of information by website" DataType="String" />
+        <Column Assignment="48" Source="Nationality" Target="Nationality" DataType="String" />
+        <Column Assignment="49" Source="Has a due diligence assessment of the client been conducted?" Target="Has a due diligence assessment of the client been conducted?" DataType="String" />
+        <Column Assignment="50" Source="Has a proper assessment and review of suitability of the client been performed?" Target="Has a proper assessment and review of suitability of the client been performed?" DataType="String" />
+        <Column Assignment="51" Source="Have pre-set trading and credit thresholds been agreed?" Target="Have pre-set trading and credit thresholds been agreed?" DataType="String" />
+        <Column Assignment="52" Source="Threshold/s amount" Target="Threshold/s amount" DataType="String" />
+        <Column Assignment="53" Source="Algorithms" Target="Algorithms" DataType="String" />
+        <Column Assignment="54" Source="DEA Status Review Date" Target="DEA Status Review Date" DataType="DateTime" />
+        <Column Assignment="55" Source="Is investment advice and/or portfolio management being provided to the client?" Target="Is investment advice and/or portfolio management being provided to the client?" DataType="String" />
+        <Column Assignment="56" Source="Has the individual who is subject to the suitability assessment been established?" Target="Has the individual who is subject to the suitability assessment been established?" DataType="String" />
+        <Column Assignment="57" Source="Name of Individual subject to the suitability assessment" Target="Name of Individual subject to the suitability assessment" DataType="String" />
+        <Column Assignment="58" Source="Has the suitability report been issued to the client?" Target="Has the suitability report been issued to the client?" DataType="String" />
+        <Column Assignment="59" Source="Suitability - Client Knowledge and Experience" Target="Suitability - Client Knowledge and Experience" DataType="String" />
+        <Column Assignment="60" Source="Financial Situation Information" Target="Financial Situation Information" DataType="String" />
+        <Column Assignment="61" Source="Investment Objectives Information" Target="Investment Objectives Information" DataType="String" />
+        <Column Assignment="62" Source="Periodic Assessment of Suitability" Target="Periodic Assessment of Suitability" DataType="String" />
+        <Column Assignment="63" Source="Next Suitability Assessment Date" Target="Next Suitability Assessment Date" DataType="DateTime" />
+        <Column Assignment="64" Source="Relationship Rationale" Target="Relationship Rationale" DataType="String" />
+        <Column Assignment="65" Source="Trading Frequency" Target="Trading Frequency" DataType="String" />
+        <Column Assignment="66" Source="Average Trade Size" Target="Average Trade Size" DataType="String" />
+        <Column Assignment="67" Source="Risk Attitude" Target="Risk Attitude" DataType="String" />
+        <Column Assignment="68" Source="Contact" Target="Contact" DataType="String" />
+        <Column Assignment="69" Source="Expertised Products" Target="Expertised Products" DataType="String" />
+        <Column Assignment="70" Source="ConfirmIBODataRepresentsClientObjectives_ExpectedTrading" Target="ConfirmIBODataRepresentsClientObjectives_ExpectedTrading" DataType="String" />
+        <Column Assignment="71" Source="Appropriateness - Client Knowledge and Experience" Target="Appropriateness - Client Knowledge and Experience" DataType="String" />
+        <Column Assignment="72" Source="Next Appropriateness Assessment Date" Target="Next Appropriateness Assessment Date" DataType="DateTime" />
+        <Column Assignment="73" Source="EEA Country" Target="EEA Country" DataType="String" />
+        <Column Assignment="74" Source="Natural Person Identifier" Target="Natural Person Identifier" DataType="String" />
+        <Column Assignment="75" Source="First Name" Target="First Name" DataType="String" />
+        <Column Assignment="76" Source="Surname" Target="Surname" DataType="String" />
+        <Column Assignment="77" Source="Date Of Birth" Target="Date Of Birth" DataType="DateTime" />
+        <Column Assignment="78" Source="Investment Firm covered by Directive 2014/65/EU?" Target="Investment Firm covered by Directive 2014/65/EU?" DataType="String" />
+        <Column Assignment="79" Source="Decision Maker Code" Target="Decision Maker Code" DataType="String" />
+        <Column Assignment="80" Source="Decision Maker First Name" Target="Decision Maker First Name" DataType="String" />
+        <Column Assignment="81" Source="Decision Maker Surname" Target="Decision Maker Surname" DataType="String" />
+        <Column Assignment="82" Source="Decision Maker Date of Birth" Target="Decision Maker Date of Birth" DataType="DateTime" />
+        <Column Assignment="83" Source="Securities Financing Transaction Indicator?" Target="Securities Financing Transaction Indicator?" DataType="String" />
+        <Column Assignment="84" Source="Instrument Classification" Target="Instrument Classification" DataType="String" />
+        <Column Assignment="85" Source="Does the Client have a Power of Attorney/Power of Representation?" Target="Does the Client have a Power of Attorney/Power of Representation?" DataType="String" />
+        <Column Assignment="86" Source="Can Bank internally cross client's order flow?" Target="Can Bank internally cross client's order flow?" DataType="String" />
+        <Column Assignment="87" Source="Can Bank use Smart Order Routing technology for client's order flow?" Target="Can Bank use Smart Order Routing technology for client's order flow?" DataType="String" />
+        <Column Assignment="88" Source="Delegated Reporting Required" Target="Delegated Reporting Required" DataType="String" />
+        <Column Assignment="89" Source="MiFID II BATS Assisted Reporting" Target="MiFID II BATS Assisted Reporting" DataType="String" />
+        <Column Assignment="90" Source="MiFID II TradeWeb Assisted Reporting" Target="MiFID II TradeWeb Assisted Reporting" DataType="String" />
+        <Column Assignment="91" Source="MiFID II Bloomberg APA Assisted Reporting" Target="MiFID II Bloomberg APA Assisted Reporting" DataType="String" />
+        <Column Assignment="92" Source="Effective Date Of ATR" Target="Effective Date Of ATR" DataType="DateTime" />
+        <Column Assignment="93" Source="MiFID II Eligible Flag" Target="MiFID II Eligible Flag" DataType="String" />
+        <Column Assignment="94" Source="Member of the ESCB Flag" Target="Member of the ESCB Flag" DataType="String" />
+        <Column Assignment="95" Source="Position Holder Category" Target="Position Holder Category" DataType="String" />
+        <Column Assignment="96" Source="Completed MIFID II Task in a completed workflow" Target="Completed MIFID II Task in a completed workflow" DataType="String" />
+        <Column Assignment="97" Source="MiFID_Last_Approval_Date" Target="MiFID_Last_Approval_Date" DataType="DateTime" />
+        <Column Assignment="98" Source="LE_AnyCompletedMiFIDClassificationInCompletedCase" Target="LE_AnyCompletedMiFIDClassificationInCompletedCase" DataType="String" />
+    </RecordTemplate>
+</ExtractConfig>
+
+```
+
+assets/templates/RegCentral_93_101.xml:
+
+```xml
+<?xml version="1.0" encoding="utf-8" ?>
+<!-- Source=Target deliberately identical for now - real Target renames come later,
+     once transform is actually needed (see docs/decisions.md). -->
+<ExtractConfig ExtractType="CSV" DateFormat="M/d/yyyy h:mm:ss tt" MaxRetry="5">
+    <RecordTemplate>
+        <Column Assignment="1" Source="fid" Target="fid" DataType="String" />
+        <Column Assignment="2" Source="full_legal_name_of_the_named_entity" Target="full_legal_name_of_the_named_entity" DataType="String" />
+        <Column Assignment="3" Source="lei_of_the_named_entity" Target="lei_of_the_named_entity" DataType="String" />
+        <Column Assignment="4" Source="is_the_named_entity_an_individual" Target="is_the_named_entity_an_individual" DataType="String" />
+        <Column Assignment="5" Source="is_the_named_entity_not_an_eligible_derivatives_party" Target="is_the_named_entity_not_an_eligible_derivatives_party" DataType="String" />
+        <Column Assignment="6" Source="named_entity_classification_method" Target="named_entity_classification_method" DataType="String" />
+        <Column Assignment="7" Source="evidenced_eligible_derivatives_party_s50_2" Target="evidenced_eligible_derivatives_party_s50_2" DataType="String" />
+        <Column Assignment="8" Source="eligible_derivatives_party_representation" Target="eligible_derivatives_party_representation" DataType="String" />
+        <Column Assignment="9" Source="eligible_derivatives_party_guaranteed_or_fully_supported" Target="eligible_derivatives_party_guaranteed_or_fully_supported" DataType="String" />
+        <Column Assignment="10" Source="name_of_guarantor_or_full_supporter" Target="name_of_guarantor_or_full_supporter" DataType="String" />
+        <Column Assignment="11" Source="eligible_derivatives_party_waiver" Target="eligible_derivatives_party_waiver" DataType="String" />
+        <Column Assignment="12" Source="nature_of_named_persons_business" Target="nature_of_named_persons_business" DataType="String" />
+        <Column Assignment="13" Source="commercial_risks" Target="commercial_risks" DataType="String" />
+        <Column Assignment="14" Source="commercial_risks_other_risks" Target="commercial_risks_other_risks" DataType="String" />
+        <Column Assignment="15" Source="foreign_liquidity_provider_exemption" Target="foreign_liquidity_provider_exemption" DataType="String" />
+    </RecordTemplate>
+</ExtractConfig>
+
+```
+
+report def
+
+report_definitions/fenergo_regcentral_apac_report.py:
+
+```python
+REPORT_NAME = "Fenergo_RegCentral_APAC"
+SQL_FILE = "Fenergo_RegCentral_APAC.sql"
+TEMPLATE_FILE = "Fenergo_RegCentral_APAC.xml"
+ARCHIVE_PATH = "RegCentral_APAC"
+SFTP_CONNECTION = "RegCentral"
+
+```
+
+report_definitions/mifid_onboarding_report.py:
+
+```python
+# Distinct from "RegCentral_MiFID" (regcentral_mifid_report.py) - different query,
+# different (much larger) column set. Not a replacement for it.
+REPORT_NAME = "MiFID_Onboarding"
+SQL_FILE = "Mifid_Onboarding.sql"
+TEMPLATE_FILE = "Mifid_Onboarding.xml"
+ARCHIVE_PATH = "MiFID_Onboarding"
+SFTP_CONNECTION = "RegCentral"
+
+```
+
+report_definitions/regcentral_93_101_report.py:
+
+```python
+REPORT_NAME = "RegCentral_93_101"
+SQL_FILE = "RegCentral_93_101.sql"
+TEMPLATE_FILE = "RegCentral_93_101.xml"
+ARCHIVE_PATH = "RegCentral_93_101"
+SFTP_CONNECTION = "RegCentral"
+
+```
+
+report definitions changes
+
+```python
+# This already exists, 
+def test_get_returns_product_report_definition():
+#...
+
+
+def test_get_returns_uk_product_report_definition():
+    definition = ReportDefinitionService.get("UKProductReport")
+    assert definition == ReportDefinition(
+        sql_file="UK_Product_OnboardingStatus_YYYYMMDD.sql",
+        template_file="UK_Product_OnboardingStatus.xml",
+        archive_path="GTT/UKProduct",
+        sftp_connection="RegCentral",
+    )
+
+
+def test_get_returns_fenergo_regcentral_apac_report_definition():
+    definition = ReportDefinitionService.get("Fenergo_RegCentral_APAC")
+    assert definition == ReportDefinition(
+        sql_file="Fenergo_RegCentral_APAC.sql",
+        template_file="Fenergo_RegCentral_APAC.xml",
+        archive_path="RegCentral_APAC",
+        sftp_connection="RegCentral",
+    )
+
+
+def test_get_returns_mifid_onboarding_report_definition():
+    definition = ReportDefinitionService.get("MiFID_Onboarding")
+    assert definition == ReportDefinition(
+        sql_file="Mifid_Onboarding.sql",
+        template_file="Mifid_Onboarding.xml",
+        archive_path="MiFID_Onboarding",
+        sftp_connection="RegCentral",
+    )
+
+
+def test_get_returns_regcentral_93_101_report_definition():
+    definition = ReportDefinitionService.get("RegCentral_93_101")
+    assert definition == ReportDefinition(
+        sql_file="RegCentral_93_101.sql",
+        template_file="RegCentral_93_101.xml",
+        archive_path="RegCentral_93_101",
+        sftp_connection="RegCentral",
+    )
+
+```
+
+# App Sec Stuff
 
 ## Scope determination: **Out of Scope** (today)
 
