@@ -1,5 +1,186 @@
 ### Email
 
+app/core/config.py:
+
+```python
+import os
+from typing import Optional
+from pathlib import Path
+from urllib.parse import quote_plus
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class Settings(BaseSettings):
+    # --- Lifecycle Environment Mapping ---
+    # Expects "DEV", "STAGE", or "PROD". Defaults safely to PROD if missing.
+    ENV: str = "PROD"
+
+    # --- App Environment Routing Mappings ---
+    DATABASE_URL: str = "sqlite:///.reporting_platform.db"
+
+    # --- Bank Enterprise Authentication Mapping (No Defaults - Safely Injected) ---
+    FENERGO_BASE_URL: str
+    FENERGO_TENANT_ID: str
+    FENERGO_CLIENT_ID: str
+    FENERGO_CLIENT_SECRET: str
+    FENERGO_TOKEN_URL: str
+    FENERGO_SCOPE: str
+
+    # --- Legacy Fallback Configuration Parameters ---
+    DEFAULT_DELIMITER: str = ","
+    DEFAULT_DATE_FORMAT: str = "M/d/yyyy h:mm:ss tt"
+
+    # --- Cross-Platform Path Tracking Helpers ---
+    BASE_DIR: Path = Path(__file__).resolve().parent.parent.parent
+
+    # --- Network / Overrides ---
+    HTTPX_VERIFY_SSL: bool = True
+    CORPORATE_HTTP_PROXY: Optional[str] = None
+
+    # --- Polling cadence (report-status polling loop) ---
+    # Deliberately separate from FENERGO_RETRY_COUNT/FENERGO_REQUEST_TIMEOUT_SECONDS below —
+    # HTTP-call resilience and polling cadence are two different concerns (CLAUDE.md hard
+    # rule #4). Exponential backoff starting at POLLING_INTERVAL_SECONDS, doubling each
+    # attempt, capped at 8x the base (e.g. 5/10/20/40s for the 5.0 default).
+    POLLING_INTERVAL_SECONDS: float = 5.0
+    POLLING_MAX_ATTEMPTS: int = 30
+    POLLING_TIMEOUT_MINUTES: float = 5.0
+
+    # --- Fenergo HTTP call resilience (retry wrapper, not polling cadence) ---
+    FENERGO_RETRY_COUNT: int = 3
+    FENERGO_REQUEST_TIMEOUT_SECONDS: float = 30.0
+
+    # --- Download service (presigned-URL blob download resilience) ---
+    # Deliberately separate from FENERGO_RETRY_COUNT/FENERGO_REQUEST_TIMEOUT_SECONDS above —
+    # these calls go to a presigned blob storage URL, not the Fenergo API, so they get their
+    # own resilience config rather than borrowing fenergo_service's (CLAUDE.md hard rule #4).
+    DOWNLOAD_FOLDER: str = "downloads"
+    DOWNLOAD_RETRY_COUNT: int = 3
+    DOWNLOAD_REQUEST_TIMEOUT_SECONDS: float = 30.0
+
+    # --- Per-report-type output paths (docs/decisions.md 2026-08-24) ---
+    # Unset locally (dev): transformed output goes to DOWNLOAD_FOLDER/<archive_path>/,
+    # no Archive/Failed split. Set in K8s (the real PVC mount root, e.g. "/app/Audit"):
+    # output goes to AUDIT_ROOT/Archive/<archive_path>/ on success, or
+    # AUDIT_ROOT/Failed/<archive_path>/ if a file was produced but delivery failed. See
+    # reporting_orchestrator.py's _resolve_output_directory().
+    AUDIT_ROOT: Optional[str] = None
+
+    # --- SFTP delivery (paramiko) ---
+    # Host/auth per docs/TDD.md AD-009 and the team lead's sample script (host confirmed,
+    # key-based auth implied). All Optional/no-default deliberately — the team lead hasn't
+    # finalized the real remote landing-zone paths yet (see docs/decisions.md 2026-07-23
+    # entry), and requiring these at import time would break every command for everyone
+    # until they're set, not just SFTP delivery. DeliveryService validates them itself at
+    # the point of use and raises a clear DeliveryConfigError instead.
+    SFTP_HOST: Optional[str] = None
+    SFTP_PORT: int = 22
+    SFTP_USERNAME: Optional[str] = None
+    SFTP_PRIVATE_KEY_PATH: Optional[str] = None
+    SFTP_KNOWN_HOSTS_PATH: str = "known_hosts"
+    # Two distinct landing zones, not one — successful deliveries and failed-pipeline
+    # outputs go to different enterprise SFTP folders for easy downstream pickup vs
+    # triage. Exact paths TBD from the team lead; DeliveryService.deliver() takes the
+    # target directory as a parameter so callers (the future orchestrator) choose which.
+    SFTP_SUCCESS_DIRECTORY: Optional[str] = None
+    SFTP_ERROR_DIRECTORY: Optional[str] = None
+    SFTP_RETRY_COUNT: int = 3
+    SFTP_CONNECT_TIMEOUT_SECONDS: float = 30.0
+
+    # --- SQL Server, separate fields (see resolved_database_url below) ---
+    DB_SERVER: Optional[str] = None
+    DB_NAME: Optional[str] = None
+    DB_USER: Optional[str] = None
+    DB_PASSWORD: Optional[str] = None
+
+    # --- Submit idempotency guard ---
+    SUBMIT_RETRY_STALE_AFTER_MINUTES: float = 120.0
+
+    # --- Email notifications (SMTP) ---
+    # All Optional/no-default, same reasoning as SFTP_HOST above - the real SMTP
+    # relay isn't finalized yet. NotificationService validates these itself at
+    # the point of use and raises NotificationConfigError instead.
+    SMTP_HOST: Optional[str] = None
+    SMTP_PORT: int = 587
+    SMTP_USE_TLS: bool = True
+    SMTP_USERNAME: Optional[str] = None
+    SMTP_PASSWORD: Optional[str] = None
+    EMAIL_FROM_ADDRESS: Optional[str] = None
+    # Own retry/timeout pair, not shared with SFTP/download/Fenergo's (CLAUDE.md
+    # hard rule #4).
+    EMAIL_RETRY_COUNT: int = 3
+    EMAIL_SEND_TIMEOUT_SECONDS: float = 30.0
+
+    @property
+    def is_dev(self) -> bool:
+        return self.ENV.upper() == "DEV"
+
+    @property
+    def template_path(self) -> Path:
+        # return self.BASE_DIR / "config" / "ExtractTemplates"
+        return self.BASE_DIR / "assets" / "templates"
+
+    @property
+    def sql_query_path(self) -> Path:
+        # return self.BASE_DIR / "config" / "SQLQueries"
+        return self.BASE_DIR / "assets" / "queries"
+
+    @property
+    def download_path(self) -> Path:
+        return self.BASE_DIR / self.DOWNLOAD_FOLDER
+
+    @property
+    def known_hosts_path(self) -> Path:
+        return self.BASE_DIR / self.SFTP_KNOWN_HOSTS_PATH
+
+    @property
+    def email_template_path(self) -> Path:
+        return self.BASE_DIR / "assets" / "email_templates"
+
+    @property
+    def resolved_database_url(self) -> str:
+        """DATABASE_URL, unless DB_SERVER is set - then builds a mssql+pyodbc URL from
+        DB_SERVER/DB_NAME/DB_USER/DB_PASSWORD instead."""
+        if not self.DB_SERVER:
+            if not self.is_dev:
+                raise ValueError(
+                    "Database target is not configured for this environment - set "
+                    "DB_SERVER, DB_NAME, DB_USER, and DB_PASSWORD before running "
+                    "outside local development."
+                )
+            return self.DATABASE_URL
+        missing = [
+            name
+            for name, value in (
+                ("DB_NAME", self.DB_NAME),
+                ("DB_USER", self.DB_USER),
+                ("DB_PASSWORD", self.DB_PASSWORD),
+            )
+            if not value
+        ]
+        if missing:
+            raise ValueError(
+                f"DB_SERVER is set but {', '.join(missing)} missing - all four DB_* "
+                "fields are required together"
+            )
+        raw = (
+            "DRIVER={ODBC Driver 18 for SQL Server};"
+            f"SERVER={self.DB_SERVER};DATABASE={self.DB_NAME};"
+            f"UID={self.DB_USER};PWD={self.DB_PASSWORD};TrustServerCertificate=yes;"
+        )
+        return f"mssql+pyodbc:///?odbc_connect={quote_plus(raw)}"
+
+    model_config = SettingsConfigDict(
+        env_file=os.path.join(Path(__file__).resolve().parent.parent.parent, ".env"),
+        env_file_encoding="utf-8",
+        extra="ignore",
+    )
+
+
+settings = Settings()
+
+```
+
 test_reporting_orchestrator:
 
 ```python
