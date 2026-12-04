@@ -11,3 +11,8 @@ report_defin
     assets/email_templates/ to use instead of the shared default.html.j2.
 """
 ```
+
+command:
+```bash
+docker compose run --rm app python -c "from app.services.notification_service import NotificationService; print('ok')"
+```
