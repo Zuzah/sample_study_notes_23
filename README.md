@@ -16,3 +16,13 @@ command:
 ```bash
 docker compose run --rm app python -c "from app.services.notification_service import NotificationService; print('ok')"
 ```
+
+Outside container
+```bash
+python3 -c "import socket; socket.create_connection(('emailGWApp-NP.bns', 25), timeout=5); print('connected')"
+```
+
+Inside Container
+```bash
+docker compose run --rm app python -c "import socket; socket.create_connection(('emailGWApp-NP.bns', 25), timeout=5); print('connected')"
+```
